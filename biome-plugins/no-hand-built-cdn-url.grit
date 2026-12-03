@@ -1,16 +1,18 @@
 language js
 
-// A CDN URL, or a part of one, written by hand: a template that puts a uuid before a `/`, or any string with the
-// `/-/` operation separator. Build it with `serializeFileUrl` / `serializeOperations` from `@uploadcare/cdn-url`.
+// A CDN URL, or a part of one, written by hand: a uuid put before a `/` in a template or with `+`, or any string with
+// the `/-/` operation separator. Build it with `@uploadcare/cdn-url`, or with the helpers on top of it in
+// `src/utils/cdn/operations.ts`.
 or {
   JsTemplateExpression() as $url where { $url <: r"(?s).*(?:\$\{[^}]*[uU]uid[^}]*\}/|/-/).*" },
-  JsStringLiteralExpression() as $url where { $url <: r".*/-/.*" }
+  JsStringLiteralExpression() as $url where { $url <: r".*/-/.*" },
+  JsBinaryExpression() as $url where { $url <: r"(?s).*[uU]uid\w*(?:\(\))?\s*\+\s*['\"`]/.*" }
 } where {
   $filename <: not r".*(?:\.test\.|\.spec\.|/tests/|/__tests__/).*",
   $filename <: r".*/src/.*",
   register_diagnostic(
     span = $url,
-    message = "Build CDN URLs with @uploadcare/cdn-url (serializeFileUrl, serializeOperations, modifiers), not by hand. A hand-built one skips the library's validation and encoding.",
+    message = "Build CDN URLs with @uploadcare/cdn-url, not by hand: serializeFileUrl for a new URL, withOperations to add operations to one, operationsFromModifiers for operations that arrive as a string. That holds for a URL used only as a key too. A hand-built one skips the library's validation and encoding.",
     severity = "error"
   )
 }
