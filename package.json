@@ -176,7 +176,8 @@
     "@uploadcare/signed-uploads": "^6.23.0",
     "@uploadcare/upload-client": "^6.23.0",
     "keyux": "^0.11.3",
-    "lit": "^3.3.2"
+    "lit": "^3.3.2",
+    "lit-html": "^3.3.0"
   },
   "size-limit": [
     {
