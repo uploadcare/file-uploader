@@ -13,6 +13,7 @@
     "indentStyle": "space",
     "lineWidth": 120
   },
+  "plugins": ["./biome-plugins/no-hand-built-cdn-url.grit"],
   "linter": {
     "enabled": true,
     "rules": {
