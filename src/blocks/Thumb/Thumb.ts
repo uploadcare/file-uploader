@@ -8,7 +8,7 @@ import { isAbortError } from '../../abstract/di/Lifetime';
 import { TelemetryManager } from '../../abstract/managers/TelemetryManager';
 import { cancelPending, debounced } from '../../lit/rate-limited-method';
 import { ThumbnailController } from '../../lit/ThumbnailController';
-import { operationsFromModifiers } from '../../utils/cdn/operations';
+import { operationsFromModifiers, withOperations } from '../../utils/cdn/operations';
 import { preloadImage } from '../../utils/preloadImage';
 import { FileItemConfig } from '../FileItem/FileItemConfig';
 import { fileCssBg } from '../svg-backgrounds/svg-backgrounds';
@@ -109,19 +109,16 @@ export class Thumb extends FileItemConfig {
   /** The CDN URL of the entry's thumbnail at `size`, and of the image it is cut from. Nothing if they cannot be built. */
   private _cdnUrls(entry: UploadEntryTypedData, uuid: string, size: number): CdnThumbUrls | undefined {
     try {
-      const cdnBase = new URL(this._config.get('cdnCname')).origin;
-      const operations = operationsFromModifiers(entry.get('cdnUrlModifiers'));
-      return {
-        source: serializeFileUrl({ cdnBase, uuid, operations }),
-        thumb: serializeFileUrl({
-          cdnBase,
-          uuid,
-          operations: [
-            ...operations,
-            ...operationsFromModifiers(modifiers('stretch/off', `scale_crop/${size}x${size}/center`)),
-          ],
-        }),
-      };
+      const source = serializeFileUrl({
+        cdnBase: new URL(this._config.get('cdnCname')).origin,
+        uuid,
+        operations: operationsFromModifiers(entry.get('cdnUrlModifiers')),
+      });
+      const thumb = withOperations(
+        source,
+        operationsFromModifiers(modifiers('stretch/off', `scale_crop/${size}x${size}/center`)),
+      );
+      return { source, thumb };
     } catch (err) {
       // Both inputs here can be malformed: `cdnUrlModifiers` is writable by
       // plugins (`buildPluginApi`) and `cdnCname` is user config. Thumbnail
