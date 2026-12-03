@@ -79,6 +79,7 @@
     "test:types": "vitest run --project types --project types-react19",
     "test:attw": "attw --pack . --profile esm-only",
     "test:publint": "publint",
+    "test:smoke-types": "tsx ./scripts/smoke-types.ts . . ./env ./abstract/loadFileUploaderFrom.js",
     "test:dts-internals": "tsx ./scripts/check-dts-internals.ts",
     "test:specs": "vitest run --project specs",
     "test:e2e": "vitest run --project e2e --project e2e-camera",
