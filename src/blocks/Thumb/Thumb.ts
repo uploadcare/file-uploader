@@ -21,6 +21,12 @@ import '../Icon/Icon';
 
 const CDN_MAX_OUTPUT_DIMENSION = 3000;
 
+type CdnThumbUrls = {
+  /** The image the thumbnail is cut from: the file with the entry's operations. */
+  source: string;
+  thumb: string;
+};
+
 type PendingThumbUpdate = {
   rafId?: number;
   cancel: () => void;
@@ -87,82 +93,86 @@ export class Thumb extends FileItemConfig {
     if (!uuid && entry.get('thumbUrl')) return;
     const size = this._calculateThumbSize();
     this._requestedSize = size;
+    const cdn = uuid ? this._cdnUrls(entry, uuid, size) : undefined;
     // Binding to the entry and a change of the entry each ask for a thumbnail, the second while the first may still be
     // decoding the file. A local thumbnail is drawn once whatever the size; a CDN one differs by size and operations.
-    const job = uuid ? `${uuid}/${size}/${entry.get('cdnUrlModifiers')}` : 'local';
+    const job = cdn?.thumb ?? 'local';
     if (this._generating === job) return;
     this._generating = job;
     try {
-      await this._generate(entry, size);
+      await this._generate(entry, size, cdn);
     } finally {
       if (this._generating === job) this._generating = undefined;
     }
   }
 
-  private async _generate(entry: UploadEntryTypedData, size: number): Promise<void> {
-    const fileInfo = entry.get('fileInfo');
-    const isImage = entry.get('isImage');
-    const uuid = entry.get('uuid');
-    const currentThumbUrl = entry.get('thumbUrl');
-
-    if (fileInfo && isImage && uuid) {
-      const content = `${uuid}/${entry.get('cdnUrlModifiers')}`;
-      let cdnThumbUrl: string | undefined;
-      try {
-        cdnThumbUrl = serializeFileUrl({
-          cdnBase: new URL(this._config.get('cdnCname')).origin,
+  /** The CDN URL of the entry's thumbnail at `size`, and of the image it is cut from. Nothing if they cannot be built. */
+  private _cdnUrls(entry: UploadEntryTypedData, uuid: string, size: number): CdnThumbUrls | undefined {
+    try {
+      const cdnBase = new URL(this._config.get('cdnCname')).origin;
+      const operations = operationsFromModifiers(entry.get('cdnUrlModifiers'));
+      return {
+        source: serializeFileUrl({ cdnBase, uuid, operations }),
+        thumb: serializeFileUrl({
+          cdnBase,
           uuid,
           operations: [
-            ...operationsFromModifiers(entry.get('cdnUrlModifiers')),
+            ...operations,
             ...operationsFromModifiers(modifiers('stretch/off', `scale_crop/${size}x${size}/center`)),
           ],
-        });
-      } catch (err) {
-        // Both inputs here can be malformed: `cdnUrlModifiers` is writable by
-        // plugins (`buildPluginApi`) and `cdnCname` is user config. Thumbnail
-        // generation runs fire-and-forget (`_debouncedGenerateThumb`, plus the
-        // forced call on resize), so a throw would end the task and leave no
-        // thumbnail at all. Fall through to the local-file/placeholder path
-        // below — where a broken CDN URL used to land anyway, via its preload
-        // failure.
-        this._telemetry.sendEventError(err, 'thumbnail generation. Failed to build a CDN thumbnail URL');
-      }
+        }),
+      };
+    } catch (err) {
+      // Both inputs here can be malformed: `cdnUrlModifiers` is writable by
+      // plugins (`buildPluginApi`) and `cdnCname` is user config. Thumbnail
+      // generation runs fire-and-forget (`_debouncedGenerateThumb`, plus the
+      // forced call on resize), so a throw would end the task and leave no
+      // thumbnail at all. The caller falls through to the local-file/placeholder
+      // path — where a broken CDN URL used to land anyway, via its preload
+      // failure.
+      this._telemetry.sendEventError(err, 'thumbnail generation. Failed to build a CDN thumbnail URL');
+      return undefined;
+    }
+  }
 
-      if (cdnThumbUrl) {
-        const thumbUrl = await this.whileAdopted(this.proxyUrl(cdnThumbUrl));
+  private async _generate(entry: UploadEntryTypedData, size: number, cdn: CdnThumbUrls | undefined): Promise<void> {
+    const currentThumbUrl = entry.get('thumbUrl');
 
-        if (currentThumbUrl === thumbUrl) {
-          return;
-        }
+    if (cdn) {
+      const content = cdn.source;
+      const thumbUrl = await this.whileAdopted(this.proxyUrl(cdn.thumb));
 
-        const { promise } = preloadImage(thumbUrl);
-        // Read while adopted: `storeThumb` also runs after release, where the `@inject` field no longer resolves.
-        const thumbnails = this._thumbnails;
-        const storeThumb = () => {
-          // The box grew while this one loaded, and the larger thumbnail asked for since then is already in: keep it.
-          // One that failed to load stored nothing, so this one still shows.
-          if (entry === this.entry) {
-            if (content === this._storedContent && size < this._storedSize) return;
-            this._storedContent = content;
-            this._storedSize = size;
-          }
-          thumbnails.store(entry, thumbUrl);
-        };
-
-        try {
-          // `dispose` here commits rather than releases, on purpose: the entry outlives this row, so a thumbnail that
-          // finishes after the row went away is still the entry's. A local one drawn below is kept the same way.
-          await this.whileAdopted(promise, storeThumb);
-          storeThumb();
-        } catch (error) {
-          if (isAbortError(error)) throw error;
-          if (currentThumbUrl?.startsWith('blob:')) return;
-          const file = entry.get('file');
-          if (file) await this._storeLocalThumb(entry, file, size);
-        }
-
+      if (currentThumbUrl === thumbUrl) {
         return;
       }
+
+      const { promise } = preloadImage(thumbUrl);
+      // Read while adopted: `storeThumb` also runs after release, where the `@inject` field no longer resolves.
+      const thumbnails = this._thumbnails;
+      const storeThumb = () => {
+        // The box grew while this one loaded, and the larger thumbnail asked for since then is already in: keep it.
+        // One that failed to load stored nothing, so this one still shows.
+        if (entry === this.entry) {
+          if (content === this._storedContent && size < this._storedSize) return;
+          this._storedContent = content;
+          this._storedSize = size;
+        }
+        thumbnails.store(entry, thumbUrl);
+      };
+
+      try {
+        // `dispose` here commits rather than releases, on purpose: the entry outlives this row, so a thumbnail that
+        // finishes after the row went away is still the entry's. A local one drawn below is kept the same way.
+        await this.whileAdopted(promise, storeThumb);
+        storeThumb();
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        if (currentThumbUrl?.startsWith('blob:')) return;
+        const file = entry.get('file');
+        if (file) await this._storeLocalThumb(entry, file, size);
+      }
+
+      return;
     }
 
     if (entry.get('thumbUrl')) {
