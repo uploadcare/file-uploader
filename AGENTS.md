@@ -244,6 +244,11 @@ and one of them corrupted any path whose last segment recurred earlier.
   use. `@uploadcare/cdn-url/ops` is the sibling entry for operation *constants and
   types* (`FILTER_NAMES`, `FilterName`, `Quality`) — the editor's filter list needs it
   at runtime.
+- **A hand-built CDN URL is banned by lint.** The Biome plugin
+  `biome-plugins/no-hand-built-cdn-url.grit` fails a template that puts a uuid before a
+  `/`, and any string with the `/-/` separator, in `src/` outside tests. That covers a
+  URL used only as a key too (a dedupe or cache key): build it with `serializeFileUrl`,
+  so two spellings of the same operations compare equal.
 - **`parseCdnUrl` / `serializeCdnUrl` are banned by lint,** not by omission from a
   barrel — `biome.json`'s `style/noRestrictedImports` names them. Nothing needs the
   kind-dispatching pair, and every bundle measured smaller once the last consumer moved

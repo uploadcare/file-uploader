@@ -1,0 +1,16 @@
+language js
+
+// A CDN URL, or a part of one, written by hand: a template that puts a uuid before a `/`, or any string with the
+// `/-/` operation separator. Build it with `serializeFileUrl` / `serializeOperations` from `@uploadcare/cdn-url`.
+or {
+  JsTemplateExpression() as $url where { $url <: r"(?s).*(?:\$\{[^}]*[uU]uid[^}]*\}/|/-/).*" },
+  JsStringLiteralExpression() as $url where { $url <: r".*/-/.*" }
+} where {
+  $filename <: not r".*(?:\.test\.|\.spec\.|/tests/|/__tests__/).*",
+  $filename <: r".*/src/.*",
+  register_diagnostic(
+    span = $url,
+    message = "Build CDN URLs with @uploadcare/cdn-url (serializeFileUrl, serializeOperations, modifiers), not by hand. A hand-built one skips the library's validation and encoding.",
+    severity = "error"
+  )
+}
