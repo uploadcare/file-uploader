@@ -1,3 +1,9 @@
+## [1.37.1](https://github.com/uploadcare/file-uploader/compare/v1.37.0...v1.37.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* declare lit-html as a dependency ([#1129](https://github.com/uploadcare/file-uploader/issues/1129)) ([b9fd5d5](https://github.com/uploadcare/file-uploader/commit/b9fd5d5d951e2e7a5310eb4dc74f4c49599a922f))
 # [1.37.0](https://github.com/uploadcare/file-uploader/compare/v1.36.1...v1.37.0) (2026-11-24)
 
 > [!WARNING]
