@@ -38,6 +38,8 @@ try {
       compilerOptions: {
         noEmit: true,
         strict: true,
+        // Without this an unresolved `import 'pkg/subpath'` is silently ignored.
+        noUncheckedSideEffectImports: true,
         skipLibCheck: false,
         types: [],
         target: 'es2022',
@@ -53,8 +55,9 @@ try {
   execFileSync(process.execPath, [tsc, '-p', '.'], { cwd: tmp, stdio: 'inherit' });
   console.log(`smoke-types: OK (${name})`);
 } catch (error) {
-  // tsc already printed its diagnostics; anything else is worth showing.
-  if (!(error instanceof Error && 'status' in error)) console.error(error);
+  // A child that ran and exited non-zero already printed its diagnostics.
+  // Anything else (e.g. pnpm missing: status is null) is worth showing.
+  if (typeof (error as { status?: unknown } | null)?.status !== 'number') console.error(error);
   process.exitCode = 1;
 } finally {
   rmSync(tmp, { recursive: true, force: true });
