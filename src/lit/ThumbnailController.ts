@@ -36,6 +36,12 @@ export class ThumbnailController {
     this._urls.clear();
   }
 
+  /** Whether `entry` is still in this uploader. A removed entry, or any of a destroyed uploader, has no fields left. */
+  private _isLive(entry: UploadEntryTypedData): boolean {
+    // The lifetime first: the collection cannot be read once the container is disposed.
+    return !lifetimeOf(this).signal.aborted && this._collection.read(entry.uid) === entry;
+  }
+
   private _revoke(url: string | null): void {
     if (url && this._urls.delete(url)) URL.revokeObjectURL(url);
   }
@@ -47,8 +53,7 @@ export class ThumbnailController {
    */
   public store(entry: UploadEntryTypedData, url: string): void {
     if (url.startsWith('blob:')) this._urls.add(url);
-    // The lifetime first: the collection cannot be read once the container is disposed.
-    if (lifetimeOf(this).signal.aborted || this._collection.read(entry.uid) !== entry) {
+    if (!this._isLive(entry)) {
       this._revoke(url);
       return;
     }
@@ -77,8 +82,8 @@ export class ThumbnailController {
       }, abort.signal)
         .then((url) => {
           // The file was uploaded while it was drawn, and its CDN thumbnail (the only kind that is no object URL) is
-          // the one to show.
-          const stored = entry.get('thumbUrl');
+          // the one to show. A started drawing outlives its entry, whose fields are gone then; `store` releases it.
+          const stored = this._isLive(entry) ? entry.get('thumbUrl') : null;
           if (stored && !stored.startsWith('blob:')) URL.revokeObjectURL(url);
           else this.store(entry, url);
         })
