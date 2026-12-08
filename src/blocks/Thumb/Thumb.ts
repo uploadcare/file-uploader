@@ -137,6 +137,7 @@ export class Thumb extends FileItemConfig {
 
     if (cdn) {
       const content = cdn.source;
+      const cdnUrlModifiers = entry.get('cdnUrlModifiers');
       const thumbUrl = await this.whileAdopted(this.proxyUrl(cdn.thumb));
 
       if (currentThumbUrl === thumbUrl) {
@@ -147,6 +148,8 @@ export class Thumb extends FileItemConfig {
       // Read while adopted: `storeThumb` also runs after release, where the `@inject` field no longer resolves.
       const thumbnails = this._thumbnails;
       const storeThumb = () => {
+        // The image was edited while this one loaded: the edit asks for its own thumbnail, so this one is out of date.
+        if (entry.get('cdnUrlModifiers') !== cdnUrlModifiers) return;
         // The box grew while this one loaded, and the larger thumbnail asked for since then is already in: keep it.
         // One that failed to load stored nothing, so this one still shows.
         if (entry === this.entry) {

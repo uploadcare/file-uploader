@@ -7,14 +7,14 @@ import { Thumb } from './Thumb';
 
 // Every CDN thumbnail load is held until the test settles it, by the size in its url.
 const mocks = vi.hoisted(() => ({
-  loads: new Map<number, { resolve: () => void; reject: (reason: Error) => void }>(),
+  loads: new Map<number, { src: string; resolve: () => void; reject: (reason: Error) => void }>(),
 }));
 
 vi.mock('../../utils/preloadImage', () => ({
   preloadImage: (src: string) => ({
     promise: new Promise<void>((resolve, reject) => {
       const size = Number(/scale_crop\/(\d+)x/.exec(src)?.[1]);
-      if (size) mocks.loads.set(size, { resolve, reject });
+      if (size) mocks.loads.set(size, { src, resolve, reject });
     }),
     image: new Image(),
     cancel: () => {},
@@ -82,7 +82,8 @@ const setup = async (side: number) => {
   const fail = (size: number) => held(size).reject(new Error('cdn down'));
   const setModifiers = (cdnUrlModifiers: string) => collection.read(uid)?.setMany({ cdnUrlModifiers });
   const thumbUrl = () => collection.readProp(uid, 'thumbUrl');
-  return { setSide, storedSize, load, fail, setModifiers, thumbUrl };
+  const requestedUrl = (size: number) => mocks.loads.get(size)?.src;
+  return { setSide, storedSize, load, fail, setModifiers, thumbUrl, requestedUrl };
 };
 
 const requested = (size: number) => vi.waitFor(() => expect(mocks.loads.has(size)).toBe(true));
@@ -154,5 +155,24 @@ describe('Thumb in a box that changes size', () => {
     load(80);
 
     await vi.waitFor(() => expect(thumbUrl()).toContain('/-/mirror/-/stretch/off/-/scale_crop/80x80/'));
+  });
+
+  it('keeps an edited thumbnail when one of the image before the edit loads last', async () => {
+    const { setSide, load, setModifiers, thumbUrl, requestedUrl } = await setup(80);
+    await requested(80);
+
+    setSide(120);
+    await requested(120);
+    setModifiers('-/mirror/');
+    await vi.waitFor(() => expect(requestedUrl(120)).toContain('/-/mirror/'));
+    load(120);
+    await vi.waitFor(() => expect(thumbUrl()).toContain('/-/mirror/'));
+
+    load(80);
+    // The box grows once more: by the time that request is out, the late load of 80 has been handled.
+    setSide(200);
+    await requested(200);
+
+    expect(thumbUrl()).toContain('/-/mirror/-/stretch/off/-/scale_crop/120x120/');
   });
 });
