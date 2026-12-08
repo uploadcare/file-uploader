@@ -222,4 +222,21 @@ describe('ThumbnailController.store', () => {
 
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:late-drawn');
   });
+
+  it('reads nothing from an entry the uploader destroyed while its drawing ran', async () => {
+    const { thumbnails, entry } = setup();
+    const drawn = thumbnails.draw(entry, file, 40, new AbortController().signal);
+    const warn = vi.spyOn(console, 'warn');
+
+    try {
+      container.dispose();
+      drawings[0]?.resolve('blob:late-drawn');
+      await drawn;
+
+      expect(warn).not.toHaveBeenCalled();
+      expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:late-drawn');
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

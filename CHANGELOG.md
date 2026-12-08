@@ -6,6 +6,7 @@
 * declare lit-html as a dependency ([#1129](https://github.com/uploadcare/file-uploader/issues/1129)) ([b9fd5d5](https://github.com/uploadcare/file-uploader/commit/b9fd5d5d951e2e7a5310eb4dc74f4c49599a922f))
 * **l10n:** fix Finnish "src-type-local" typo ([#1124](https://github.com/uploadcare/file-uploader/issues/1124)) ([e72a751](https://github.com/uploadcare/file-uploader/commit/e72a7513eb85715f9a52d7a4c657f528c5f4ea54))
 * **locales:** correct mistranslated strings and restore selected-count placeholders ([#1122](https://github.com/uploadcare/file-uploader/issues/1122)) ([e22ddf6](https://github.com/uploadcare/file-uploader/commit/e22ddf6bdeabcdd68163d93fbd755d5563034bf6)), closes [#1100](https://github.com/uploadcare/file-uploader/issues/1100) [#1100](https://github.com/uploadcare/file-uploader/issues/1100)
+* **thumb:** stop warning about `thumbUrl` when an uploader is removed or moved while a thumbnail is drawn ([#1131](https://github.com/uploadcare/file-uploader/issues/1131))
 # [1.37.0](https://github.com/uploadcare/file-uploader/compare/v1.36.1...v1.37.0) (2026-11-24)
 
 > [!WARNING]
