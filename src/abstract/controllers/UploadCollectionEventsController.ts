@@ -5,6 +5,7 @@ import { inject } from '../di/inject';
 import { UploaderEventType } from '../EventBus';
 import { EventEmitter } from '../EventEmitter';
 import type { TypedData } from '../TypedData';
+import { ErrorReports } from '../telemetry/error-reports';
 import type { Uid } from '../Uid';
 import type { UploadEntryData } from '../uploadEntrySchema';
 import { CollectionStateController } from './CollectionStateController';
@@ -33,6 +34,8 @@ export class UploadCollectionEventsController {
   @inject(UploadCollectionController) private readonly _collection!: UploadCollectionController;
   // A thunk: `UploadController` reaches this module back through `ValidationController`.
   @inject(() => UploadController) private readonly _upload!: UploadController;
+  // Thunk: `ErrorReports` reaches the event surface back through `TelemetryManager`.
+  @inject(() => ErrorReports) private readonly _errorReports!: ErrorReports;
 
   /**
    * Whether `COMMON_UPLOAD_SUCCESS` has fired for the collection as it is. Every file is validated again once uploaded
@@ -159,8 +162,15 @@ export class UploadCollectionEventsController {
       this._reportedFailures = new Set([...this._reportedFailures].filter((key) => failures.has(key)));
       return;
     }
-    const hasNewFailure = [...failures].some((key) => !this._reportedFailures.has(key));
+    const newFailures = [...failures].filter((key) => !this._reportedFailures.has(key));
+    const hasNewFailure = newFailures.length > 0;
     this._reportedFailures = failures;
+    // A file's rejection is reported with its own failure (`UploadFileEventsController.failed`); the collection's here.
+    for (const key of newFailures) {
+      if (key.startsWith(COLLECTION_ERROR_KEY)) {
+        this._errorReports.rejected(key.slice(COLLECTION_ERROR_KEY.length), 'collection');
+      }
+    }
     if (hasNewFailure) {
       this._eventEmitter.emit(
         UploaderEventType.COMMON_UPLOAD_FAILED,

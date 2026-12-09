@@ -1,6 +1,5 @@
 import type { TelemetryRequest } from '@uploadcare/quality-insights';
 import { TelemetryAPIService } from '@uploadcare/quality-insights';
-import { Queue } from '@uploadcare/upload-client';
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../../env';
 import type { ConfigType } from '../../types/index';
 import { REDACTED, redactSecrets } from '../../utils/redactSecrets';
@@ -9,6 +8,7 @@ import { initialConfig } from '../config/initialConfig';
 import { controllerLogger } from '../controllerLogger';
 import { AppInfo } from '../controllers/AppInfo';
 import { ConfigController } from '../controllers/ConfigController';
+import { LazyPluginsController } from '../controllers/LazyPluginsController';
 import { RouterController } from '../controllers/RouterController';
 import { lifetimeOf } from '../di/ControllerContainer';
 import { Disposables } from '../di/Disposables';
@@ -16,8 +16,37 @@ import { inject } from '../di/inject';
 import { EventBus } from '../EventBus';
 import type { EventKey, InternalEventKey } from '../EventEmitter';
 import { EventType, InternalEventType } from '../EventEmitter';
+import { describeError, type ErrorDescription, type ErrorStage } from '../telemetry/error-taxonomy';
+import { describeFeatures, FeatureUsage, isFirstPartyPlugin } from '../telemetry/feature-usage';
+import type { TelemetryActionArgs, TelemetryActionName } from '../telemetry/telemetry-events';
+import type { UploadReport } from '../telemetry/upload-metrics';
 
 type CommonEventType = InternalEventKey | EventKey;
+
+/** An error-event's `metadata`: what failed and where, as `sendEventError` describes it. */
+export type ErrorMetadata = ErrorDescription & {
+  event: 'error';
+  /** What failed, in words: read by dashboards. */
+  text: string;
+  stage: ErrorStage;
+  /** Where within the stage, when the stage alone does not say (an upload's method). */
+  operation: string | undefined;
+  online: boolean;
+  /** Milliseconds since this uploader started. */
+  uptimeMs: number;
+};
+
+/** One error's facts about the file it happened to: summed over the errors grouped with it (`ErrorReports`). */
+export type ErrorDetails = Record<string, string | number | boolean | null | undefined>;
+
+/** Where an error happened beyond its stage, and what is known about its file. */
+export type ErrorPlace = { operation?: string; details?: ErrorDetails };
+
+/**
+ * Whether `quality-insights` failed to send at all (`fetch` rejected: no response), as opposed to a response that was
+ * not OK. It reports both as an `Error`, told apart only by its message.
+ */
+const isFetchFailure = (error: Error): boolean => error.message.startsWith('Error fetching data');
 
 type TelemetryState = TelemetryRequest & {
   eventTimestamp: number;
@@ -38,6 +67,10 @@ const EXCLUDED_EVENTS: ReadonlySet<CommonEventType> = new Set([
   EventType.FILE_UPLOAD_PROGRESS,
   EventType.FILE_UPLOAD_SUCCESS,
   EventType.FILE_UPLOAD_FAILED,
+  // Per file too; and with the file's details left out, its reports are identical, so the duplicate check would keep
+  // a timing-dependent number of them. No event counts the files yet: the upload's end sends no payload fields, and
+  // a per-upload batch summary that counts them is still to come.
+  EventType.FILE_URL_CHANGED,
 ]);
 
 /**
@@ -47,8 +80,8 @@ const EXCLUDED_EVENTS: ReadonlySet<CommonEventType> = new Set([
  * `AppInfo`/`RouterController` lazily.
  *
  * `init()` subscribes to `bus.onAny` and forwards every emitted event to
- * `sendEvent`. The bus fires on every `EventEmitter.emit`, so telemetry sees
- * every dispatched event.
+ * `sendEvent` by its name, without its payload. The bus fires on every
+ * `EventEmitter.emit`, so telemetry sees every dispatched event.
  */
 export class TelemetryManager {
   // Container-resolved collaborators. `ConfigController` is a
@@ -58,6 +91,8 @@ export class TelemetryManager {
   @inject(() => EventBus) private readonly _bus!: EventBus;
   @inject(() => AppInfo) private readonly _appInfo!: AppInfo;
   @inject(() => RouterController) private readonly _router!: RouterController;
+  @inject(() => LazyPluginsController) private readonly _lazyPlugins!: LazyPluginsController;
+  @inject(FeatureUsage) private readonly _usage!: FeatureUsage;
 
   // Per-ctx gated logger: the verbose tier prints only when THIS ctx's `debug`
   // config is on; ctx-name + gate resolve lazily at log time via the container
@@ -75,7 +110,18 @@ export class TelemetryManager {
   /** The config as last shipped — what a `CHANGE_CONFIG` has to differ from to be worth sending. */
   private _reportedConfig: TelemetryState['config'] | null = null;
   #configChangePending = false;
-  private readonly _queue: Queue = new Queue(10);
+  /**
+   * Whether to send with `keepalive`, so a request still on the network when the page goes away (an integrator's form
+   * submitting right after Done) is not cancelled with it. Every request needs a CORS preflight (it is JSON), and a
+   * browser may refuse `keepalive` on one: after the first refusal, the event is sent again without it, and so is every
+   * later one.
+   */
+  #keepalive = true;
+  readonly #startedAt = performance.now();
+  /** Where errors go instead of out, one at a time: the upload stack's grouping (`ErrorReports`); none in an editor-only ctx. */
+  #groupErrors: ((metadata: ErrorMetadata, details: ErrorDetails | undefined) => void) | null = null;
+  /** What the upload stack measured, for an upload's end (`UploadMetrics`); none in an editor-only ctx. */
+  #uploadReport: ((isSuccess: boolean) => UploadReport) | null = null;
   readonly #disposables = new Disposables();
 
   /**
@@ -93,13 +139,33 @@ export class TelemetryManager {
     // is isolate-and-warn (see `EventBus.emit`), so a throw here can't break the
     // fan-out — no extra try/catch needed around this observer.
     this.#disposables.add(
-      this._bus.onAny((type, payload) =>
+      // By name only: a public event's payload carries file names, uuids and CDN URLs, and reading it would build a
+      // collection's file entries and hide the late-read warning from the integrator's own handler.
+      this._bus.onAny((type) =>
         this.sendEvent({
           eventType: type as CommonEventType,
-          payload: (payload ?? undefined) as Record<string, unknown> | undefined,
+          // An upload's end also carries the feature usage counted since the last one (images shrunk, …) and the
+          // upload stack's summary of the files that settled since then.
+          payload:
+            type === EventType.COMMON_UPLOAD_SUCCESS || type === EventType.COMMON_UPLOAD_FAILED
+              ? {
+                  metadata: {
+                    usage: this._usage.drain(),
+                    ...this.#uploadReport?.(type === EventType.COMMON_UPLOAD_SUCCESS),
+                  },
+                }
+              : undefined,
         }),
       ),
     );
+  }
+
+  /**
+   * Lets the upload stack add to each upload's end what it measured. Kept out of this class, so the editor bundle,
+   * which ships it without the upload stack, does not carry the measuring code.
+   */
+  public reportOnUploadEnd(report: (isSuccess: boolean) => UploadReport): void {
+    this.#uploadReport = report;
   }
 
   private get _isEnabled(): boolean {
@@ -158,10 +224,16 @@ export class TelemetryManager {
   private _sanitizedConfig(): TelemetryState['config'] {
     // As in v1: the payload leaves the browser, and a configured `authToken` or `secureSignature` would leave with it.
     const config: Record<string, unknown> = redactSecrets(this._config);
-    // Not a credential, but integrator constraints can carry device IDs, which identify the user's hardware.
-    if (config.cameraConstraints) {
-      config.cameraConstraints = REDACTED;
+    // Not credentials, but the integrator's own: constraints can carry device IDs, which identify the user's hardware;
+    // `metadata` is their key/values. Only whether each is set goes out.
+    for (const key of ['cameraConstraints', 'metadata'] as const) {
+      if (config[key]) {
+        config[key] = REDACTED;
+      }
     }
+    // Ours by id, each of theirs redacted: their ids are theirs, and adding or removing one must still read as a
+    // config change, or `change-config` would skip it and the features it reports go stale.
+    config.plugins = this._config.plugins.map((plugin) => (isFirstPartyPlugin(plugin.id) ? plugin.id : REDACTED));
     return config as TelemetryState['config'];
   }
 
@@ -176,6 +248,11 @@ export class TelemetryManager {
     const result: Pick<TelemetryState, 'eventType'> & Partial<Pick<TelemetryState, 'payload' | 'config'>> = { ...body };
     if (body.eventType === InternalEventType.INIT_SOLUTION || body.eventType === InternalEventType.CHANGE_CONFIG) {
       result.config = this._sanitizedConfig();
+      // Dashboards read only `metadata`, so the features go there; the config snapshot above stays for the rest.
+      payload.metadata = {
+        ...(payload.metadata as Record<string, unknown> | undefined),
+        ...describeFeatures((key) => this._configController.get(key), this._lazyPlugins.get()),
+      };
     }
 
     return {
@@ -223,66 +300,129 @@ export class TelemetryManager {
     const eventPayload = body.payload ? { ...body.payload } : undefined;
 
     lifetime.run(
-      () =>
-        this._queue.add(async () => {
-          // Yield once, then RE-CHECK: `Queue` runs a task synchronously while below
-          // its concurrency limit, and a startup event can be emitted from inside
-          // `UploaderRegistry.ensure()` — which `<uc-config>` itself triggers, from
-          // its own adoption, BEFORE `_seedBuiltInConfig` has applied its attributes.
-          // At that instant `qualityInsights` still reads its `true` default, so
-          // without this yield an explicit `quality-insights="false"` page still
-          // ships its whole startup burst (verified: 5 events on the standalone
-          // editor demo). One microtask lands after the seed; the opt-out is then
-          // visible and the event is dropped instead of sent.
-          await Promise.resolve();
-          // Also drops events still queued when the ctx is destroyed.
-          if (lifetime.signal.aborted || !this._isEnabled) {
-            return;
-          }
-          // Format AFTER the yield, not at emit time: `controllerReady` sends
-          // `init-solution` while the solution element connects — one task before
-          // `<uc-config>` has upgraded and seeded its attributes — so a payload built
-          // eagerly ships the default config and an empty `projectPubkey`. Building it
-          // at send time reports the config the page actually configured.
-          const payload = this._formattingPayload({
-            eventType: body.eventType,
-            payload: eventPayload,
-            config: body.config,
-            component: body.component,
-          });
-          // The repeat-event dedup moved down here with it — it has to compare what
-          // actually ships, not two different pre-seed snapshots.
-          if (this._lastPayload && this._checkObj(this._lastPayload, payload)) {
-            return;
-          }
-          this._lastPayload = payload;
-          if (payload.config) {
-            this._reportedConfig = payload.config;
-          }
-          await this._telemetryInstance.sendEvent(payload);
-        }),
+      async () => {
+        // Yield once, then RE-CHECK: a startup event can be emitted from inside `UploaderRegistry.ensure()` — which
+        // `<uc-config>` itself triggers, from its own adoption, BEFORE `_seedBuiltInConfig` has applied its
+        // attributes. At that instant `qualityInsights` still reads its `true` default, so without this yield an
+        // explicit `quality-insights="false"` page still ships its whole startup burst (verified: 5 events on the
+        // standalone editor demo). One microtask lands after the seed; the opt-out is then visible and the event is
+        // dropped instead of sent. Nothing waits longer than this: no event queues behind another's request, so
+        // none is still waiting when the page goes away.
+        await Promise.resolve();
+        // Also drops events still waiting when the ctx is destroyed.
+        if (lifetime.signal.aborted || !this._isEnabled) {
+          return;
+        }
+        // Format AFTER the yield, not at emit time: `controllerReady` sends
+        // `init-solution` while the solution element connects — one task before
+        // `<uc-config>` has upgraded and seeded its attributes — so a payload built
+        // eagerly ships the default config and an empty `projectPubkey`. Building it
+        // at send time reports the config the page actually configured.
+        const payload = this._formattingPayload({
+          eventType: body.eventType,
+          payload: eventPayload,
+          config: body.config,
+          component: body.component,
+        });
+        // The repeat-event dedup moved down here with it — it has to compare what
+        // actually ships, not two different pre-seed snapshots.
+        if (this._lastPayload && this._checkObj(this._lastPayload, payload)) {
+          return;
+        }
+        this._lastPayload = payload;
+        if (payload.config) {
+          this._reportedConfig = payload.config;
+        }
+        // Not bound to the ctx: an event reported while the uploader was alive is delivered even if it is destroyed
+        // meanwhile (a route change right after Done), as `keepalive` delivers it past the page's own end.
+        const result = await this._deliver(payload);
+        if (!result.ok) {
+          this._log.debug('failed to send a telemetry event', result.error);
+        }
+      },
       // Telemetry is best-effort (often blocked by the page): a failed send is verbose-only noise, not an error.
       (error) => this._log.debug('failed to send a telemetry event', error),
     );
   }
 
-  /** Report an error to telemetry. A failed send is logged on the verbose tier only (see `sendEvent`). */
-  public sendEventError(error: unknown, context = 'unknown'): void {
-    this.sendEvent({
-      eventType: InternalEventType.ERROR_EVENT,
-      payload: {
-        metadata: {
-          event: 'error',
-          text: `Error in ${context}`,
-          // Non-`Error` throwables (strings, DOMException, …) have no `.message`;
-          // stringify them rather than reporting `undefined`.
-          error: error instanceof Error ? error.message : String(error),
-        },
-      },
-    });
+  /** Sends with `keepalive` while the browser takes it, and once more without it the first time it does not. */
+  private async _deliver(payload: TelemetryState): ReturnType<TelemetryAPIService['sendEvent']> {
+    if (this.#keepalive) {
+      const result = await this._telemetryInstance.sendEvent(payload, { keepalive: true });
+      // Only a request the browser never sent: a response, even an error one, means it arrived.
+      if (result.ok || !isFetchFailure(result.error)) {
+        return result;
+      }
+      this.#keepalive = false;
+      // The try again is a new request, and nothing new leaves a destroyed uploader.
+      if (lifetimeOf(this).signal.aborted) {
+        return result;
+      }
+    }
+    return this._telemetryInstance.sendEvent(payload);
   }
 
-  /** Report a UI action: `event` names it, `node` is the tag of the element that reported it. */
+  /**
+   * Report an error to telemetry: `context` says what failed (sent as `text`, read by dashboards), `stage` where, and
+   * `place` where within it and about which file. The error itself is described by its class, Upload API code and
+   * status, its message redacted, and what it wraps (`describeError`). In an uploader the error is grouped with others
+   * like it and sent with how often it happened (`ErrorReports`); without one it is sent at once. A failed send is
+   * logged on the verbose tier only (see `sendEvent`).
+   */
+  public sendEventError(
+    error: unknown,
+    context = 'unknown',
+    stage: ErrorStage = 'unknown',
+    { operation, details }: ErrorPlace = {},
+  ): void {
+    // Before reading any collaborator: a destroyed ctx can no longer be read.
+    if (lifetimeOf(this).signal.aborted || !this._isEnabled) {
+      return;
+    }
+    const metadata: ErrorMetadata = {
+      event: 'error',
+      text: `Error in ${context}`,
+      stage,
+      operation,
+      ...describeError(error),
+      online: navigator.onLine,
+      uptimeMs: Math.round(performance.now() - this.#startedAt),
+    };
+    if (this.#groupErrors) {
+      this.#groupErrors(metadata, details);
+    } else {
+      this.sendErrorEvent({ ...metadata, count: 1 });
+    }
+  }
+
+  /** Sends errors through `group` instead of one request each; set by the upload stack (`ErrorReports`). */
+  public groupErrors(group: (metadata: ErrorMetadata, details: ErrorDetails | undefined) => void): void {
+    this.#groupErrors = group;
+  }
+
+  /** Sends one error-event: `count` errors described by `metadata`, with their files' `details` summed. */
+  public sendErrorEvent(
+    metadata: ErrorMetadata & { count: number; details?: Record<string, Record<string, number>> },
+  ): void {
+    this.sendEvent({ eventType: InternalEventType.ERROR_EVENT, payload: { metadata } });
+  }
+
+  /**
+   * Report one of the uploader's own actions (`TelemetryActions`): `node` is the tag of the element that reported it.
+   * The list types both the name and its detail, so a new action is added there first.
+   */
+  public track<K extends TelemetryActionName>(
+    event: K,
+    node: string | undefined,
+    ...[detail]: TelemetryActionArgs<K>
+  ): void {
+    this.sendActionEvent(event, node, detail);
+  }
+
+  /**
+   * Report a UI action under any name, untyped. The uploader's own actions go through `track`; this stays for a
+   * plugin's file action, which reports under the action's own id.
+   */
   public sendActionEvent(event: string, node: string | undefined, extra: Record<string, unknown> = {}): void {
     this.sendEvent({
       eventType: InternalEventType.ACTION_EVENT,

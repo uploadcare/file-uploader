@@ -120,7 +120,7 @@ export class Thumb extends FileItemConfig {
         // thumbnail at all. Fall through to the local-file/placeholder path
         // below — where a broken CDN URL used to land anyway, via its preload
         // failure.
-        this._telemetry.sendEventError(err, 'thumbnail generation. Failed to build a CDN thumbnail URL');
+        this._telemetry.sendEventError(err, 'thumbnail generation. Failed to build a CDN thumbnail URL', 'thumbnail');
       }
 
       if (cdnThumbUrl) {
@@ -170,7 +170,7 @@ export class Thumb extends FileItemConfig {
       await this.whileAdopted(this._thumbnails.draw(entry, file, size, this.adoptionSignal));
     } catch (err) {
       if (isAbortError(err)) throw err;
-      this._telemetry.sendEventError(err, 'thumbnail generation. Failed to generate thumb from file');
+      this._telemetry.sendEventError(err, 'thumbnail generation. Failed to generate thumb from file', 'thumbnail');
       this._thumbnails.store(entry, this._placeholderThumb());
     }
   }

@@ -266,7 +266,7 @@ export class UploadList extends ActivityChildBlock {
   }
 
   private _handleAdd = (): void => {
-    this._telemetry.sendActionEvent('add-more', this.tagName);
+    this._telemetry.track('add-more', this.tagName);
     this._api.initFlow(true);
   };
 
@@ -282,7 +282,7 @@ export class UploadList extends ActivityChildBlock {
   };
 
   private _handleCancel = (): void => {
-    this._telemetry.sendActionEvent('clear-all', this.tagName);
+    this._telemetry.track('clear-all', this.tagName);
 
     this._uploadCollection.clearAll();
   };

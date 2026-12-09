@@ -6,6 +6,7 @@ import { lifetimeOf, requireContainerOf } from '../di/ControllerContainer';
 import { inject } from '../di/inject';
 import { UploaderEventType } from '../EventBus';
 import { EventEmitter } from '../EventEmitter';
+import { TelemetryManager } from '../managers/TelemetryManager';
 import { CollectionStateController } from './CollectionStateController';
 import { UploadController } from './UploadController';
 import { ValidationController } from './ValidationController';
@@ -23,6 +24,7 @@ export class UploadGroupController {
   @inject(EventEmitter) private readonly _eventEmitter!: EventEmitter;
   @inject(CollectionStateController) private readonly _collectionState!: CollectionStateController;
   @inject(UploadController) private readonly _upload!: UploadController;
+  @inject(TelemetryManager) private readonly _telemetry!: TelemetryManager;
   private readonly _log = controllerLogger(this, 'upload-group');
 
   public async create(collectionState: OutputCollectionState, isActive: () => boolean): Promise<void> {
@@ -75,6 +77,9 @@ export class UploadGroupController {
       );
       this._validation.runCollectionValidators();
       this._log.error('Failed to create the output file group', err);
+      this._telemetry.sendEventError(err, 'file group. Failed to create the output file group', 'upload', {
+        operation: 'group',
+      });
     }
   }
 }

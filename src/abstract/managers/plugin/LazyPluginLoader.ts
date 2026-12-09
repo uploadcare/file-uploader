@@ -10,6 +10,8 @@ const log = logger.scope('lazy-plugin-loader');
 export type ConfigGetter = <K extends keyof ConfigType>(key: K) => ConfigType[K];
 
 export type LazyPluginEntry = {
+  /** The id of the plugin `load` returns, known without loading it: telemetry reports the enabled ones by it. */
+  id?: string;
   configDeps: readonly (keyof ConfigType)[];
   isEnabled: (get: ConfigGetter) => boolean;
   load: () => UploaderPlugin | undefined | Promise<UploaderPlugin | undefined>;

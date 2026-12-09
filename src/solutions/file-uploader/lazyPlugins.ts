@@ -11,31 +11,37 @@ import { ExternalUploadSource, INSTAGRAM_SOURCE, UploadSource } from '../../util
 
 export const fileUploaderLazyPlugins: LazyPluginEntry[] = [
   {
+    id: 'cloud-image-editor',
     configDeps: ['useCloudImageEditor'],
     isEnabled: (get) => !!get('useCloudImageEditor'),
     load: () => cloudImageEditorPlugin,
   },
   {
+    id: 'image-shrink',
     configDeps: ['imageShrink'],
     isEnabled: (get) => !!get('imageShrink'),
     load: () => imageShrinkPlugin,
   },
   {
+    id: 'local',
     configDeps: ['sourceList'],
     isEnabled: (get) => deserializeCsv(get('sourceList')).includes(UploadSource.LOCAL),
     load: () => localSourcePlugin,
   },
   {
+    id: 'camera',
     configDeps: ['sourceList'],
     isEnabled: (get) => deserializeCsv(get('sourceList')).includes(UploadSource.CAMERA),
     load: () => cameraPlugin,
   },
   {
+    id: 'instagram',
     configDeps: ['sourceList'],
     isEnabled: (get) => deserializeCsv(get('sourceList')).includes(INSTAGRAM_SOURCE),
     load: () => instagramPlugin,
   },
   {
+    id: 'external-sources',
     configDeps: ['sourceList'],
     isEnabled: (get) => {
       const sources = deserializeCsv(get('sourceList'));
@@ -44,6 +50,7 @@ export const fileUploaderLazyPlugins: LazyPluginEntry[] = [
     load: () => externalSourcesPlugin,
   },
   {
+    id: 'url-source',
     configDeps: ['sourceList'],
     isEnabled: (get) => deserializeCsv(get('sourceList')).includes(UploadSource.URL),
     load: () => urlSourcePlugin,

@@ -182,7 +182,7 @@
   "size-limit": [
     {
       "path": "dist/index.js",
-      "limit": "104 KB"
+      "limit": "106 KB"
     },
     {
       "path": "dist/env.js",

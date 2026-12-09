@@ -1,5 +1,6 @@
 import { shrinkFile } from '@uploadcare/image-shrink';
 import type { UploaderPlugin } from '../abstract/managers/plugin';
+import { countPluginUse } from '../abstract/telemetry/feature-usage';
 import { fileIsImage } from '../utils/fileTypes';
 import { parseShrink } from '../utils/parseShrink';
 
@@ -16,7 +17,7 @@ export const imageShrinkPlugin: UploaderPlugin = {
   setup({ pluginApi }) {
     pluginApi.registry.registerFileHook({
       type: 'beforeUpload',
-      handler: async ({ file }) => {
+      handler: async ({ file, signal }) => {
         const imageShrink = pluginApi.config.get('imageShrink');
         if (!imageShrink || !fileIsImage(file)) return { file };
 
@@ -26,12 +27,22 @@ export const imageShrinkPlugin: UploaderPlugin = {
           return { file };
         }
 
+        // Counted only while the hook is still waited on: after a timeout, a removed file or a torn-down ctx, the
+        // result is thrown away, so it says nothing about what was uploaded.
+        const count = (key: string, by?: number) => {
+          if (!signal.aborted) countPluginUse(pluginApi, key, by);
+        };
         try {
           const shrunk = await shrinkFile(file, settings);
+          count('shrunk');
+          count('bytesSaved', Math.max(0, file.size - shrunk.size));
           return { file: shrunk };
         } catch (error) {
           // Nothing to warn about when image-shrink left the image as is on purpose.
-          if (!isSkipped(error)) {
+          if (isSkipped(error)) {
+            count('skipped');
+          } else {
+            count('failed');
             pluginApi.logger.warn('Image shrink failed, uploading the original', error);
           }
           return { file };

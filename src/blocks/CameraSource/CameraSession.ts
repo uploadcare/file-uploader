@@ -3,6 +3,7 @@ import { type CameraMode, CameraSourceTypes, parseCameraModes } from '../../abst
 import type { NavigationEdge } from '../../abstract/controllers/RouterController';
 import { isAbortError } from '../../abstract/di/Lifetime';
 import { signalState } from '../../abstract/di/signalState';
+import type { CameraActionName, TelemetryActions } from '../../abstract/telemetry/telemetry-events';
 import { CameraAccess, type CameraPermission, type SettledPermission } from './CameraAccess';
 import type { CameraSetting } from './CaptureSettings';
 import type { CameraConfig, CameraReport, CameraTasks } from './cameraHost';
@@ -23,7 +24,7 @@ export type CameraSessionHost = CameraTasks & {
   /** Adds a captured photo or clip to the upload list. */
   addFile: (file: File) => void;
   /** Reports a user action to telemetry. */
-  track: (event: string, extra: Record<string, unknown>) => void;
+  track: <K extends CameraActionName>(event: K, detail: TelemetryActions[K]) => void;
   report: CameraReport;
 };
 
@@ -209,12 +210,17 @@ export class CameraSession {
     this._stream.apply(setting);
   }
 
-  private _track(event: string, extra: Record<string, unknown> = { tabId: this.activeTab }): void {
-    this._host.track(event, extra);
+  private _track<K extends CameraActionName>(event: K, detail: TelemetryActions[K]): void {
+    this._host.track(event, detail);
+  }
+
+  /** An action whose only detail is the tab it happened on. */
+  private _trackOnTab(event: 'stop-camera' | 'retake-camera' | 'accept-camera'): void {
+    this._track(event, { tabId: this.activeTab });
   }
 
   /** A capture event, with the settings it was taken with. Never the custom constraints: they can name devices. */
-  private _trackCapture(event: string): void {
+  private _trackCapture(event: 'shot-camera' | 'start-camera'): void {
     this._track(event, {
       tabId: this.activeTab,
       hasCustomConstraints: Boolean(this._host.config.get('cameraConstraints')),
@@ -307,7 +313,7 @@ export class CameraSession {
   private _stopRecording(): void {
     // The time limit and the shutter can both ask; only the first stops it.
     if (!this._capture.isRecording) return;
-    this._track('stop-camera');
+    this._trackOnTab('stop-camera');
     this._host.runTask(() => this._showRecording());
   }
 
@@ -338,14 +344,14 @@ export class CameraSession {
   }
 
   private _retake(): void {
-    this._track('retake-camera');
+    this._trackOnTab('retake-camera');
     this._endReview();
     this._preview.play();
     this._captureResolved();
   }
 
   private _accept(): void {
-    this._track('accept-camera');
+    this._trackOnTab('accept-camera');
     const photo = this._capture.photo;
     const clip = this._capture.clipFile();
     this._endReview();

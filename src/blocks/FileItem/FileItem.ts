@@ -99,7 +99,7 @@ export class FileItem extends FileItemConfig {
     }
     // Telemetry only for a real removal — guard first, so a stale/double
     // `uc:remove` (or an unset uid) doesn't record a phantom `remove-file`.
-    this._telemetry.sendActionEvent('remove-file', this.tagName);
+    this._telemetry.track('remove-file', this.tagName);
     // Aborting the in-flight upload is file/upload logic and lives in
     // `UploadCollectionController.remove` — the UI just requests the removal.
     collection.remove(this.uid);
@@ -207,7 +207,12 @@ export class FileItem extends FileItemConfig {
     }
 
     const outputFileEntry = this._api.getOutputItem(this.uid);
-    this._telemetry.sendActionEvent(action.id, this.tagName, { pluginId: action.pluginId });
+    if (action.id === 'edit-file' && action.pluginId === 'cloud-image-editor') {
+      this._telemetry.track('edit-file', this.tagName, { pluginId: action.pluginId });
+    } else {
+      // The integrator's own action: its id and its plugin's are theirs, so neither is reported.
+      this._telemetry.track('plugin-file-action', this.tagName);
+    }
 
     this.runTask(async () => {
       try {

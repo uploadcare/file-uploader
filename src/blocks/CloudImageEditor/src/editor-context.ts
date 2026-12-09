@@ -1,9 +1,11 @@
 import { ContextConsumer, createContext } from '@lit/context';
 import { SignalWatcher } from '@lit-labs/signals';
 import { LitElement, type ReactiveController, type ReactiveControllerHost } from 'lit';
+import type { TabIdValue } from '../../../abstract/config/editorTabs';
 import { Lifetime } from '../../../abstract/di/Lifetime';
 import type { L10nArguments } from '../../../abstract/l10n';
 import { type Logger, logger } from '../../../abstract/logger';
+import type { EditorActionName, TelemetryActions } from '../../../abstract/telemetry/telemetry-events';
 import { LightDomMixin } from '../../../lit/LightDomMixin';
 import { RegisterableElementMixin } from '../../../lit/RegisterableElementMixin';
 import { registerHostSubscriptions } from '../../../lit/subscription';
@@ -224,11 +226,18 @@ export abstract class EditorBlock extends EditorBlockBase {
     return this._editorCtx.controllerOrNull;
   }
 
-  /** Report a click as an action event on the current tab; `extra` adds metadata and can name another tab. */
-  protected sendClickEvent(e: MouseEvent, extra: Record<string, unknown> = {}): void {
-    this.editorController.telemetry.sendActionEvent(e.type, (e.currentTarget as HTMLElement | null)?.tagName, {
+  /**
+   * Report a click as one of the editor's actions (`TelemetryActions`), on the current tab unless `detail` names
+   * another. The element clicked is reported as the node.
+   */
+  protected sendClickEvent<K extends EditorActionName>(
+    event: K,
+    e: MouseEvent,
+    detail: Omit<TelemetryActions[K], 'tabId'> & { tabId?: TabIdValue },
+  ): void {
+    this.editorController.telemetry.sendActionEvent(event, (e.currentTarget as HTMLElement | null)?.tagName, {
       tabId: this.editorController.tabId,
-      ...extra,
+      ...detail,
     });
   }
 

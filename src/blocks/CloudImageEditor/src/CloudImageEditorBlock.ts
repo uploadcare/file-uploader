@@ -375,8 +375,9 @@ export class CloudImageEditorBlock extends CloudImageEditorBlockBase {
       telemetry: {
         sendEvent: (event) =>
           this._emitTelemetry((tm) => tm.sendEvent(event as Parameters<TelemetryManager['sendEvent']>[0])),
+        // Every error the editor reports happened in the editor, its secure-delivery lookups included.
         sendEventError: (err, context) =>
-          this._emitTelemetry((tm) => tm.sendEventError(err, context as string | undefined)),
+          this._emitTelemetry((tm) => tm.sendEventError(err, context as string | undefined, 'editor')),
         sendActionEvent: (event, node, extra) => this._emitTelemetry((tm) => tm.sendActionEvent(event, node, extra)),
       },
       proxyUrl: (url) => this.proxyUrl(url),

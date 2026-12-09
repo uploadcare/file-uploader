@@ -140,6 +140,7 @@ describe('Thumb', () => {
     expect(sendEventError).toHaveBeenCalledWith(
       expect.any(Error),
       'thumbnail generation. Failed to build a CDN thumbnail URL',
+      'thumbnail',
     );
     // The fall-through ran to completion: no `file` on this entry, so the block
     // reaches the SVG placeholder rather than stopping at the failed URL build.

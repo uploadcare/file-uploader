@@ -54,8 +54,10 @@ describe('SourceBtn', () => {
     // container owns — proving the bag→use() migration kept a single instance.
     expect(spy).toHaveBeenCalledOnce();
     expect(spy.mock.calls[0]?.[0]).toMatchObject({
-      payload: { metadata: { event: 'select-source', node: 'UC-SOURCE-BTN', sourceId: 'my-src' }, sourceId: 'my-src' },
+      payload: { metadata: { event: 'select-source', node: 'UC-SOURCE-BTN', sourceId: 'my-src' } },
     });
+    // The root copy of `sourceId` is gone: dashboards read only `metadata`.
+    expect(spy.mock.calls[0]?.[0].payload).not.toHaveProperty('sourceId');
   });
 
   it('activate() with no source set is a no-op (no telemetry, no crash)', async () => {

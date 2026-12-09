@@ -168,6 +168,64 @@ describe('ValidationController', () => {
     expect(errors[0]).toMatchObject({ message: 'nope', type: 'CUSTOM_ERROR' });
   });
 
+  it('logs a validation run that fails outside its validators, instead of leaving it unhandled', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { controller, config, collection, api } = setup();
+    await flush(20); // drain the constructor's initial pass
+    config.set('fileValidators', [() => undefined]);
+    const failure = new Error('output item unavailable');
+    vi.spyOn(api, 'getOutputItem').mockImplementation(() => {
+      throw failure;
+    });
+    const id = collection.add({ fileName: 'a.txt', mimeType: 'text/plain', fileSize: 10 });
+
+    controller.runFileValidators('change', [id]);
+    await flush();
+
+    expect(error).toHaveBeenCalledWith(expect.any(String), 'File validation failed', failure);
+  });
+
+  it("reports a file validator that throws with the file's type, size and source", async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { controller, config, collection, onValidatorError } = setup();
+    await flush(20);
+    const failure = new Error('validator bug');
+    config.set('fileValidators', [
+      () => {
+        throw failure;
+      },
+    ]);
+    const id = collection.add({ fileName: 'a.txt', mimeType: 'text/plain', fileSize: 10, source: 'local' });
+
+    controller.runFileValidators('change', [id]);
+    await flush();
+
+    expect(onValidatorError).toHaveBeenCalledWith(failure, expect.stringContaining('file validator'), 'validation', {
+      operation: 'file-validator',
+      details: { mimeType: 'text/plain', bytes: 10, source: 'local' },
+    });
+  });
+
+  it('reports a collection validator that throws', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { controller, config, onValidatorError } = setup();
+    const failure = new Error('collection validator bug');
+    config.set('collectionValidators', [
+      () => {
+        throw failure;
+      },
+    ]);
+
+    controller.runCollectionValidators();
+
+    expect(onValidatorError).toHaveBeenCalledWith(
+      failure,
+      expect.stringContaining('collection validator'),
+      'validation',
+      { operation: 'collection-validator' },
+    );
+  });
+
   it('skips an empty slot in fileValidators and still runs the rest', async () => {
     const { controller, config, collection } = setup();
     await flush(20);
@@ -397,6 +455,27 @@ describe('ValidationController', () => {
 
     expect(() => controller.cleanupValidationForEntry(entry)).not.toThrow();
     expect(() => controller.cleanupValidationForEntry(entry)).not.toThrow(); // no state now
+  });
+
+  it('does not report a validator that throws once its file has gone', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { controller, config, collection, onValidatorError } = setup();
+    await flush(20);
+    const id = collection.add({ fileName: 'a.txt', mimeType: 'text/plain' });
+    const entry = collection.read(id);
+    if (!entry) throw new Error('no entry');
+    config.set('fileValidators', [
+      () => {
+        // Its file is removed while it runs; it throws on what it can no longer read.
+        controller.cleanupValidationForEntry(entry);
+        throw new Error('the file is gone');
+      },
+    ]);
+
+    controller.runFileValidators('change', [id]);
+    await flush();
+
+    expect(onValidatorError).not.toHaveBeenCalled();
   });
 
   it('does not call a validator for a file removed while its run waited in the queue', async () => {

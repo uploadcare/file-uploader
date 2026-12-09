@@ -278,8 +278,9 @@ and one of them corrupted any path whose last segment recurred earlier.
   which the editor's read of a source URL needs because it matches operations by name. Re-measure
   before revisiting.
 - **Bundle budgets are tight and `size-limit` runs inside `npm run build`.** The
-  editor sits near 45.9 KB of 47, each uploader web bundle near 98.1 of 99, `dist/index.js` near 103.2 of 104, `<uc-img>`
-  near 8.5 of 9. The `web/` checks measure the files as shipped (`scripts/size-limit-web/`); the `dist/` ones re-bundle
+  editor sits near 46.8 KB of 47, each uploader web bundle near 99.9 of 101, `dist/index.js` near 104.9 of 106,
+  `<uc-img>` near 8.8 of 9 (measured 2026-12-09, after the uploader limits were raised by 1 KB twice for telemetry). The
+  `web/` checks measure the files as shipped (`scripts/size-limit-web/`); the `dist/` ones re-bundle
   with dependencies, as a consumer would. Treat ~100 B as build-to-build variance and do not quote a single run to tighter
   precision. If a change crosses a limit, that is a decision to raise the budget or
   trim, not something to work around.

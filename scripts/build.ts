@@ -124,6 +124,12 @@ const requireReservedMangle = (reserved: Record<string, string>): EsbuildPlugin 
   },
 });
 
+/** What telemetry reports a build as: a `web/` bundle by its file name, the `dist/` build as `npm`. */
+const distributionOf = (buildItem: BuildItem): string =>
+  buildItem.outDir.endsWith('web') && !Array.isArray(buildItem.entry) && typeof buildItem.entry === 'object'
+    ? `web/${Object.keys(buildItem.entry)[0]}`
+    : 'npm';
+
 async function build(buildItem: BuildItem) {
   const mangleCache = buildItem.mangleProps === 'reserved' ? await reservedMangleCache(buildItem) : undefined;
   await tsupBuild({
@@ -157,7 +163,12 @@ async function build(buildItem: BuildItem) {
       options.mainFields = ['exports', 'module', 'main'];
       options.platform = 'browser';
       // `signal-polyfill` keeps Angular's dev-only assertions behind this global.
-      options.define = { ...options.define, ngDevMode: 'false' };
+      options.define = {
+        ...options.define,
+        ngDevMode: 'false',
+        // `DISTRIBUTION` (src/abstract/telemetry/distribution.ts), which telemetry reports: `npm` or `web/<file>`.
+        __UC_DISTRIBUTION__: JSON.stringify(distributionOf(buildItem)),
+      };
       // tsup turns esbuild's minifier off for `'terser'`; it stays on, so terser starts from esbuild's output.
       options.minify = Boolean(buildItem.minify);
       options.legalComments = 'linked';

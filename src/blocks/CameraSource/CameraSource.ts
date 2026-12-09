@@ -5,6 +5,7 @@ import { ConfigController } from '../../abstract/controllers/ConfigController';
 import { RouterController } from '../../abstract/controllers/RouterController';
 import { inject } from '../../abstract/di/inject';
 import { TelemetryManager } from '../../abstract/managers/TelemetryManager';
+import type { CameraActionName } from '../../abstract/telemetry/telemetry-events';
 import { UploaderPublicApi } from '../../abstract/UploaderPublicApi';
 import { ChildBlock } from '../../lit/ChildBlock';
 import { canUsePermissionsApi } from '../../utils/abilities';
@@ -73,10 +74,10 @@ export class CameraSource extends ChildBlock {
         microphoneLabel: (index) => `${this.l10n('camera-microphone')} ${index + 1}`,
         navigate: (edge) => this._router.traverse(edge),
         addFile: (file) => this._api.addFileFromObject(file, { source: UploadSource.CAMERA }),
-        track: (event, extra) => this._telemetry.sendActionEvent(event, this.tagName, extra),
+        track: (event, detail) => this._telemetry.track<CameraActionName>(event, this.tagName, detail),
         report: (level, message, error, context) => {
           this._log[level](message, error);
-          this._telemetry.sendEventError(error, context);
+          this._telemetry.sendEventError(error, context, 'camera');
         },
       },
       this._session,

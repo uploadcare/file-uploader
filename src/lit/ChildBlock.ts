@@ -598,7 +598,7 @@ export abstract class ChildBlock extends ChildBlockBase {
   protected async proxyUrl(url: string): Promise<string> {
     return resolveSecureDeliveryProxyUrl(
       this.container.get(ConfigController).values,
-      (error, context) => this.container.get(TelemetryManager).sendEventError(error, context),
+      (error, context) => this.container.get(TelemetryManager).sendEventError(error, context, 'secure-delivery'),
       url,
     );
   }

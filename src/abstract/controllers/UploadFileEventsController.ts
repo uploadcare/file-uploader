@@ -3,6 +3,7 @@ import { UploaderEventType } from '../EventBus';
 import { EventEmitter } from '../EventEmitter';
 import { toOutputFileEntry } from '../outputFileEntry';
 import { TypedData } from '../TypedData';
+import { ErrorReports, fileDetails } from '../telemetry/error-reports';
 import type { Uid } from '../Uid';
 import type { UploadEntryData } from '../uploadEntrySchema';
 
@@ -17,6 +18,8 @@ type Entry = TypedData<UploadEntryData>;
  */
 export class UploadFileEventsController {
   @inject(EventEmitter) private readonly _eventEmitter!: EventEmitter;
+  // Thunk: `ErrorReports` reaches the event surface back through `TelemetryManager`.
+  @inject(() => ErrorReports) private readonly _errorReports!: ErrorReports;
 
   /** `FILE_ADDED` for a newly added entry (unless it was added silently). */
   public added(entry: Entry): void {
@@ -81,6 +84,10 @@ export class UploadFileEventsController {
     if (this._reportedFailures.get(entry) === verdict) return false;
     this._reportedFailures.set(entry, verdict);
     this._eventEmitter.emit(UploaderEventType.FILE_UPLOAD_FAILED, toOutputFileEntry(entry));
+    const details = fileDetails(entry.values);
+    for (const error of errors) {
+      this._errorReports.rejected(error.type ?? 'CUSTOM_ERROR', 'file', details);
+    }
     return true;
   }
 
