@@ -6,10 +6,9 @@ import { UploadCollectionController } from '../../abstract/controllers/UploadCol
 import { inject } from '../../abstract/di/inject';
 import { isAbortError } from '../../abstract/di/Lifetime';
 import { TelemetryManager } from '../../abstract/managers/TelemetryManager';
-import { effect } from '../../lit/effect';
 import { cancelPending, debounced } from '../../lit/rate-limited-method';
 import { ThumbnailController } from '../../lit/ThumbnailController';
-import { operationsFromModifiers } from '../../utils/cdn/operations';
+import { operationsFromModifiers, withOperations } from '../../utils/cdn/operations';
 import { preloadImage } from '../../utils/preloadImage';
 import { FileItemConfig } from '../FileItem/FileItemConfig';
 import { fileCssBg } from '../svg-backgrounds/svg-backgrounds';
@@ -17,11 +16,16 @@ import './thumb.css';
 import type { ControllerContainer } from '../../abstract/di/ControllerContainer';
 import type { Uid } from '../../abstract/Uid';
 import type { UploadEntryTypedData } from '../../abstract/uploadEntrySchema';
-import type { ConfigType } from '../../types';
 
 import '../Icon/Icon';
 
 const CDN_MAX_OUTPUT_DIMENSION = 3000;
+
+type CdnThumbUrls = {
+  /** The image the thumbnail is cut from: the file with the entry's operations. */
+  source: string;
+  thumb: string;
+};
 
 type PendingThumbUpdate = {
   rafId?: number;
@@ -53,9 +57,14 @@ export class Thumb extends FileItemConfig {
   @state()
   private _thumbUrl = '';
 
-  private _renderedGridOnce = false;
+  /** The size the thumbnail was last asked for, so a box that grows past it asks again. */
+  private _requestedSize = 0;
 
-  private _firstViewMode: ConfigType['filesViewMode'] | undefined;
+  /** The size of the CDN thumbnail this thumb stored last, so one that loads late does not replace a larger one. */
+  private _storedSize = 0;
+
+  /** The file and operations that thumbnail was of: one of anything else is a new picture, whatever its size. */
+  private _storedContent = '';
 
   private _pendingThumbUpdate?: PendingThumbUpdate;
 
@@ -83,72 +92,87 @@ export class Thumb extends FileItemConfig {
     // A local file that has its thumbnail needs nothing, so it is not measured either.
     if (!uuid && entry.get('thumbUrl')) return;
     const size = this._calculateThumbSize();
+    this._requestedSize = size;
+    const cdn = uuid ? this._cdnUrls(entry, uuid, size) : undefined;
     // Binding to the entry and a change of the entry each ask for a thumbnail, the second while the first may still be
     // decoding the file. A local thumbnail is drawn once whatever the size; a CDN one differs by size and operations.
-    const job = uuid ? `${uuid}/${size}/${entry.get('cdnUrlModifiers')}` : 'local';
+    const job = cdn?.thumb ?? 'local';
     if (this._generating === job) return;
     this._generating = job;
     try {
-      await this._generate(entry, size);
+      await this._generate(entry, size, cdn);
     } finally {
       if (this._generating === job) this._generating = undefined;
     }
   }
 
-  private async _generate(entry: UploadEntryTypedData, size: number): Promise<void> {
-    const fileInfo = entry.get('fileInfo');
-    const isImage = entry.get('isImage');
-    const uuid = entry.get('uuid');
+  /** The CDN URL of the entry's thumbnail at `size`, and of the image it is cut from. Nothing if they cannot be built. */
+  private _cdnUrls(entry: UploadEntryTypedData, uuid: string, size: number): CdnThumbUrls | undefined {
+    try {
+      const source = serializeFileUrl({
+        cdnBase: new URL(this._config.get('cdnCname')).origin,
+        uuid,
+        operations: operationsFromModifiers(entry.get('cdnUrlModifiers')),
+      });
+      const thumb = withOperations(
+        source,
+        operationsFromModifiers(modifiers('stretch/off', `scale_crop/${size}x${size}/center`)),
+      );
+      return { source, thumb };
+    } catch (err) {
+      // Both inputs here can be malformed: `cdnUrlModifiers` is writable by
+      // plugins (`buildPluginApi`) and `cdnCname` is user config. Thumbnail
+      // generation runs fire-and-forget (`_debouncedGenerateThumb`, plus the
+      // forced call on resize), so a throw would end the task and leave no
+      // thumbnail at all. The caller falls through to the local-file/placeholder
+      // path — where a broken CDN URL used to land anyway, via its preload
+      // failure.
+      this._telemetry.sendEventError(err, 'thumbnail generation. Failed to build a CDN thumbnail URL');
+      return undefined;
+    }
+  }
+
+  private async _generate(entry: UploadEntryTypedData, size: number, cdn: CdnThumbUrls | undefined): Promise<void> {
     const currentThumbUrl = entry.get('thumbUrl');
 
-    if (fileInfo && isImage && uuid) {
-      let cdnThumbUrl: string | undefined;
-      try {
-        cdnThumbUrl = serializeFileUrl({
-          cdnBase: new URL(this._config.get('cdnCname')).origin,
-          uuid,
-          operations: [
-            ...operationsFromModifiers(entry.get('cdnUrlModifiers')),
-            ...operationsFromModifiers(modifiers('stretch/off', `scale_crop/${size}x${size}/center`)),
-          ],
-        });
-      } catch (err) {
-        // Both inputs here can be malformed: `cdnUrlModifiers` is writable by
-        // plugins (`buildPluginApi`) and `cdnCname` is user config. Thumbnail
-        // generation runs fire-and-forget (`_debouncedGenerateThumb`, plus the
-        // forced call on resize), so a throw would end the task and leave no
-        // thumbnail at all. Fall through to the local-file/placeholder path
-        // below — where a broken CDN URL used to land anyway, via its preload
-        // failure.
-        this._telemetry.sendEventError(err, 'thumbnail generation. Failed to build a CDN thumbnail URL');
-      }
+    if (cdn) {
+      const content = cdn.source;
+      const cdnUrlModifiers = entry.get('cdnUrlModifiers');
+      const thumbUrl = await this.whileAdopted(this.proxyUrl(cdn.thumb));
 
-      if (cdnThumbUrl) {
-        const thumbUrl = await this.whileAdopted(this.proxyUrl(cdnThumbUrl));
-
-        if (currentThumbUrl === thumbUrl) {
-          return;
-        }
-
-        const { promise } = preloadImage(thumbUrl);
-        // Read while adopted: `storeThumb` also runs after release, where the `@inject` field no longer resolves.
-        const thumbnails = this._thumbnails;
-        const storeThumb = () => thumbnails.store(entry, thumbUrl);
-
-        try {
-          // `dispose` here commits rather than releases, on purpose: the entry outlives this row, so a thumbnail that
-          // finishes after the row went away is still the entry's. A local one drawn below is kept the same way.
-          await this.whileAdopted(promise, storeThumb);
-          storeThumb();
-        } catch (error) {
-          if (isAbortError(error)) throw error;
-          if (currentThumbUrl?.startsWith('blob:')) return;
-          const file = entry.get('file');
-          if (file) await this._storeLocalThumb(entry, file, size);
-        }
-
+      if (currentThumbUrl === thumbUrl) {
         return;
       }
+
+      const { promise } = preloadImage(thumbUrl);
+      // Read while adopted: `storeThumb` also runs after release, where the `@inject` field no longer resolves.
+      const thumbnails = this._thumbnails;
+      const storeThumb = () => {
+        // The image was edited while this one loaded: the edit asks for its own thumbnail, so this one is out of date.
+        if (entry.get('cdnUrlModifiers') !== cdnUrlModifiers) return;
+        // The box grew while this one loaded, and the larger thumbnail asked for since then is already in: keep it.
+        // One that failed to load stored nothing, so this one still shows.
+        if (entry === this.entry) {
+          if (content === this._storedContent && size < this._storedSize) return;
+          this._storedContent = content;
+          this._storedSize = size;
+        }
+        thumbnails.store(entry, thumbUrl);
+      };
+
+      try {
+        // `dispose` here commits rather than releases, on purpose: the entry outlives this row, so a thumbnail that
+        // finishes after the row went away is still the entry's. A local one drawn below is kept the same way.
+        await this.whileAdopted(promise, storeThumb);
+        storeThumb();
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        if (currentThumbUrl?.startsWith('blob:')) return;
+        const file = entry.get('file');
+        if (file) await this._storeLocalThumb(entry, file, size);
+      }
+
+      return;
     }
 
     if (entry.get('thumbUrl')) {
@@ -263,6 +287,8 @@ export class Thumb extends FileItemConfig {
     cancelPending(this._debouncedGenerateThumb);
     this._cancelPendingThumbUpdate();
     this._generating = undefined;
+    this._requestedSize = 0;
+    this._storedSize = 0;
     this._thumbUrl = '';
   }
 
@@ -307,23 +333,21 @@ export class Thumb extends FileItemConfig {
   }
 
   protected override controllerReady(_container: ControllerContainer): void {
-    this._firstViewMode ??= this._config.get('filesViewMode');
     this._bindToEntry();
+    this._watchSize();
   }
 
-  // Side effect (not a render read): a one-time thumb regeneration on the first
-  // list->grid switch so the higher grid resolution is fetched. `beforeUpdate`
-  // fires eagerly and synchronously on adoption — after `controllerReady` sets
-  // `_firstViewMode` — then again whenever `filesViewMode` changes.
-  /** @internal */
-  @effect({ beforeUpdate: true })
-  protected _regenerateThumbOnGridSwitch(): void {
-    if (this._config.getTracked('filesViewMode') === 'grid' && !this._renderedGridOnce) {
-      if (this._firstViewMode === 'list') {
-        this._requestThumbGeneration(true);
+  // A thumbnail is asked for at the size of the box it is first shown in. The box grows when the list switches to the
+  // grid, or opens after the switch, so it is watched rather than the option: only then is the new size laid out.
+  // A box that shrinks keeps the thumbnail it has.
+  private _watchSize(): void {
+    const observer = new ResizeObserver(() => {
+      if (this._calculateThumbSize() > this._requestedSize) {
+        this._requestThumbGeneration();
       }
-      this._renderedGridOnce = true;
-    }
+    });
+    observer.observe(this);
+    this.adoptionSignal.addEventListener('abort', () => observer.disconnect(), { once: true });
   }
 
   public override render() {
