@@ -31,7 +31,7 @@ const uploadEndMetadata = async () => {
 };
 
 describe('telemetry: features on', () => {
-  it('reports how the uploader was delivered, the built-in plugins it enabled and its reported options', async () => {
+  it('reports how the uploader was delivered, the built-in plugins it enabled and the options it changed', async () => {
     await renderSolution('regular', { qualityInsights: true, sourceList: 'local, url, camera', multiple: false });
 
     const metadata = await waitForFeatures((m) => Array.isArray(m.active_features));
@@ -40,14 +40,12 @@ describe('telemetry: features on', () => {
     expect(metadata.distribution).toBe('source');
     expect(metadata.active_features).toEqual(['cloud-image-editor', 'local', 'camera', 'url-source']);
     expect(metadata.custom_plugins).toBe(0);
-    expect(metadata.features).toMatchObject({
+    // Only what the page changed from the defaults (`renderSolution` turns on `testMode`), with its value.
+    expect(metadata.features).toEqual({
+      pubkey: 'demopublickey',
+      source_list: 'local, url, camera',
       multiple: false,
-      confirm_upload: false,
-      use_cloud_image_editor: true,
-      camera_modes: 'photo, video',
-      image_shrink: false,
-      secure_signature: false,
-      metadata: false,
+      test_mode: true,
     });
   });
 
@@ -62,7 +60,7 @@ describe('telemetry: features on', () => {
     expect(JSON.stringify(sent())).not.toContain('my-secret-plugin');
   });
 
-  it('reports options whose values are the integrator own only as set', async () => {
+  it('reports a credential and the integrator own data only as set, and other options with their value', async () => {
     await renderSolution('regular', {
       qualityInsights: true,
       imageShrink: '800x600',
@@ -72,7 +70,7 @@ describe('telemetry: features on', () => {
 
     const metadata = await waitForFeatures((m) => (m.features as Record<string, unknown>)?.metadata === true);
 
-    expect(metadata.features).toMatchObject({ image_shrink: true, secure_signature: true, metadata: true });
+    expect(metadata.features).toMatchObject({ image_shrink: '800x600', secure_signature: true, metadata: true });
     expect(metadata.active_features).toContain('image-shrink');
     // Anywhere: the top-level config snapshot redacts the signature and the metadata too.
     expect(JSON.stringify(sent())).not.toMatch(/secret-user|secret-signature/);

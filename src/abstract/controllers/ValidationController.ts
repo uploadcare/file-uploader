@@ -27,6 +27,7 @@ import { Disposables } from '../di/Disposables';
 import { inject } from '../di/inject';
 import { TelemetryManager } from '../managers/TelemetryManager';
 import type { TypedData } from '../TypedData';
+import { fileDetails } from '../telemetry/error-reports';
 import type { Uid } from '../Uid';
 import { UploaderPublicApi } from '../UploaderPublicApi';
 import type { UploadEntryData } from '../uploadEntrySchema';
@@ -219,6 +220,12 @@ export class ValidationController {
         }
       } catch (error) {
         this._log.warn(LOG_TEXT.COLLECTION_VALIDATION_FAILED, error);
+        this._telemetry.sendEventError(
+          error,
+          `collection validator. ${LOG_TEXT.COLLECTION_VALIDATION_FAILED}`,
+          'validation',
+          { operation: 'collection-validator' },
+        );
       }
     }
 
@@ -331,7 +338,10 @@ export class ValidationController {
             // A validator that throws passes the file, so the error from its earlier run is not carried over.
             state.lastErrorThrownByValidator.delete(validatorDescriptor.validator);
             this._log.warn(LOG_TEXT.FILE_VALIDATION_FAILED, error);
-            this._telemetry.sendEventError(error, `file validator. ${LOG_TEXT.FILE_VALIDATION_FAILED}`, 'validation');
+            this._telemetry.sendEventError(error, `file validator. ${LOG_TEXT.FILE_VALIDATION_FAILED}`, 'validation', {
+              operation: 'file-validator',
+              details: fileDetails(entry.values),
+            });
           }
         } finally {
           clearTimeout(timeoutId);

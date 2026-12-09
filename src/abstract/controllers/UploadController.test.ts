@@ -8,6 +8,7 @@ import { __resetLoggerForTests } from '../logger';
 import { PluginController } from '../managers/plugin';
 import type { Owned, PluginFileHookRegistration } from '../managers/plugin/PluginTypes';
 import { TelemetryManager } from '../managers/TelemetryManager';
+import { UploadMetrics } from '../telemetry/upload-metrics';
 import type { Uid } from '../Uid';
 import type { UploadEntryData } from '../uploadEntrySchema';
 import { ConfigController } from './ConfigController';
@@ -64,6 +65,8 @@ type SetupOpts = {
   cfg?: Partial<ConfigType>;
   hooks?: readonly FileHook[];
   whenValidated?: (entry: Parameters<ValidationController['whenValidated']>[0]) => Promise<void>;
+  /** Leave `PluginController` unbound, as in a ctx whose plugin manager is not attached yet. */
+  withoutPluginController?: boolean;
 };
 
 const setup = (opts: SetupOpts = {}) => {
@@ -76,14 +79,16 @@ const setup = (opts: SetupOpts = {}) => {
   // `TelemetryManager`. Bind a fake for each on the real container so `@inject`
   // resolves them as production.
   const getFileHooks = vi.fn<() => readonly FileHook[]>(() => opts.hooks ?? []);
-  container.bind(
-    PluginController,
-    () => ({ snapshot: () => ({ fileHooks: getFileHooks() }) }) as unknown as PluginController,
-  );
-  // `getOrNull(PluginController)` (the controller's read path) resolves only a
-  // CONSTRUCTED instance, so force the fake into existence — the production
-  // equivalent is `ensurePluginManager`'s `container.get(PluginController)`.
-  container.get(PluginController);
+  if (!opts.withoutPluginController) {
+    container.bind(
+      PluginController,
+      () => ({ snapshot: () => ({ fileHooks: getFileHooks() }) }) as unknown as PluginController,
+    );
+    // `getOrNull(PluginController)` (the controller's read path) resolves only a
+    // CONSTRUCTED instance, so force the fake into existence — the production
+    // equivalent is `ensurePluginManager`'s `container.get(PluginController)`.
+    container.get(PluginController);
+  }
   // Validation is its own controller with its own spec: here every entry counts as validated unless a test says not.
   const whenValidated = vi.fn(opts.whenValidated ?? (() => Promise.resolve()));
   container.bind(ValidationController, () => ({ whenValidated }) as unknown as ValidationController);
@@ -527,6 +532,21 @@ describe('UploadController', () => {
       expect(controller.uploadBatch).toEqual([c]);
     });
 
+    it('does not start a second upload of an entry whose upload is still in flight', async () => {
+      vi.useFakeTimers();
+      const { controller, collection } = setup();
+      mockUploadFile.mockReturnValue(new Promise(() => {}));
+      const a = collection.add({ file: new File(['a'], 'a.txt') });
+      controller.uploadEntries([a]);
+      await vi.runAllTimersAsync();
+
+      controller.uploadEntries([a]);
+      await vi.runAllTimersAsync();
+
+      expect(mockUploadFile).toHaveBeenCalledTimes(1);
+      expect(controller.uploadBatch).toEqual([a]);
+    });
+
     it('adds to the batch still in flight', async () => {
       vi.useFakeTimers();
       const { controller, collection } = setup({ cfg: { multiple: true, multipleMax: 0 } });
@@ -805,6 +825,17 @@ describe('UploadController', () => {
       expect(collection.read(id)?.get('cdnUrlModifiers')).toBe('-/preview/'); // preset kept over ?? ''
     });
 
+    it('uploads without hooks when no plugin controller is bound', async () => {
+      const { controller, collection } = setup({ withoutPluginController: true });
+      const file = new File(['x'], 'a.txt');
+      const id = collection.add({ file });
+
+      await controller.uploadEntry(id);
+
+      expect(mockUploadFile).toHaveBeenCalledWith(file, expect.any(Object));
+      expect(collection.read(id)?.get('fileInfo')).toBeTruthy();
+    });
+
     it('does not run hooks for a non-File input (externalUrl)', async () => {
       const handler = vi.fn(({ file }: { file: File | Blob }) => ({ file }));
       const { controller, collection } = setup({ hooks: [makeHook({ handler })] });
@@ -828,7 +859,10 @@ describe('UploadController', () => {
       expect(entry?.get('isUploading')).toBe(false);
       expect(entry?.get('uploadError')?.message).toBe('Something went wrong');
       expect(error).toHaveBeenCalledWith('[uc][upload]', 'Unknown upload error', expect.any(Error));
-      expect(onUploadError).toHaveBeenCalledWith(expect.any(Error), expect.stringContaining('file upload'), 'upload');
+      expect(onUploadError).toHaveBeenCalledWith(expect.any(Error), expect.stringContaining('file upload'), 'upload', {
+        operation: 'none',
+        details: expect.objectContaining({ retry: false }),
+      });
     });
 
     it('handles a CancelError without setting uploadError or reporting telemetry', async () => {
@@ -1039,6 +1073,184 @@ describe('UploadController', () => {
       const { controller } = setup();
 
       await expect(controller.getMetadataFor('x' as Uid)).resolves.toBeUndefined();
+    });
+
+    it('rejects when a metadata callback is asked about an entry that is not in the collection', async () => {
+      const callback = vi.fn(() => ({ b: '2' }));
+      const { controller } = setup({ cfg: { metadata: callback } });
+
+      await expect(controller.getMetadataFor('missing' as Uid)).rejects.toThrow(
+        'Entry with ID "missing" not found in the upload collection',
+      );
+      expect(callback).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getTagsFor', () => {
+    it('invokes a tags callback with the entry as an output item', async () => {
+      const callback = vi.fn(() => ['t1']);
+      const { controller, collection } = setup({ cfg: { tags: callback } });
+      const uid = collection.add({ fileName: 'a.txt' });
+
+      const result = await controller.getTagsFor(uid);
+
+      expect(callback).toHaveBeenCalledWith(expect.objectContaining({ internalId: uid, name: 'a.txt' }));
+      expect(result).toEqual(['t1']);
+    });
+  });
+
+  describe('uploadEntries / a failure outside the upload', () => {
+    it('logs an uploadEntry that rejects, instead of leaving it unhandled', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const failure = new Error('validators blew up');
+      const { controller, collection } = setup({ whenValidated: () => Promise.reject(failure) });
+      const id = collection.add({ file: new File(['a'], 'a.txt') });
+
+      controller.uploadEntries([id]);
+
+      await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.any(String), 'Upload failed', failure));
+      expect(mockUploadFile).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('upload errors in telemetry', () => {
+    it.each([
+      ['base', { file: new File(['x'], 'a.txt', { type: 'text/plain' }) }],
+      ['multipart', { file: new File(['x'.repeat(64)], 'big.bin') }],
+      ['from-url', { externalUrl: 'https://example.com/a.png' }],
+      ['from-uploaded', { uuid: 'srv-uuid' }],
+    ] as const)('reports a failed upload by its method: %s', async (method, data) => {
+      mockUploadFile.mockRejectedValue(new UploadcareError('nope'));
+      const { controller, collection, onUploadError } = setup({ cfg: { multipartMinFileSize: 32 } });
+      const id = collection.add(data);
+
+      await controller.uploadEntry(id);
+
+      expect(onUploadError).toHaveBeenCalledWith(expect.any(UploadcareError), expect.any(String), 'upload', {
+        operation: method,
+        details: expect.any(Object),
+      });
+    });
+
+    it("reports the file's type, size and source, how long the upload ran, and whether it was a retry", async () => {
+      vi.useFakeTimers({ toFake: ['performance'] });
+      let fail!: (error: Error) => void;
+      mockUploadFile.mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          }),
+      );
+      const { controller, collection, onUploadError } = setup();
+      const id = collection.add({
+        file: new File(['abc'], 'a.png', { type: 'image/png' }),
+        mimeType: 'image/png',
+        fileSize: 3,
+        source: 'acme-dam',
+      });
+
+      const first = controller.uploadEntry(id);
+      // Microtasks only: `vi.waitFor` would move the faked clock while it polls.
+      for (let i = 0; i < 50 && !fail; i++) await Promise.resolve();
+      vi.advanceTimersByTime(250);
+      fail(new UploadcareError('nope'));
+      await first;
+      // Ready to try again, as validation leaves a failed file once it has turned its error into `errors`.
+      collection.read(id)?.set('uploadError', null);
+      mockUploadFile.mockRejectedValueOnce(new UploadcareError('nope'));
+      await controller.uploadEntry(id);
+
+      expect(onUploadError.mock.calls.map(([, , , place]) => place?.details)).toEqual([
+        { mimeType: 'image/png', bytes: 3, source: 'other', retry: false, elapsedMs: 250 },
+        { mimeType: 'image/png', bytes: 3, source: 'other', retry: true, elapsedMs: 0 },
+      ]);
+    });
+  });
+
+  describe('upload metrics', () => {
+    const spyMetrics = (container: ControllerContainer) => {
+      const metrics = container.get(UploadMetrics);
+      return { succeeded: vi.spyOn(metrics, 'succeeded'), failed: vi.spyOn(metrics, 'failed') };
+    };
+
+    it('reports an upload that succeeded with when it started, its source and the stored size', async () => {
+      mockUploadFile.mockResolvedValue(makeFileInfo({ size: 4242 }));
+      const { container, controller, collection } = setup();
+      const metrics = spyMetrics(container);
+      const id = collection.add({ file: new File(['x'], 'a.txt'), source: 'url' });
+      let fileInfoAtSuccess: unknown = 'unread';
+      metrics.succeeded.mockImplementation(() => {
+        fileInfoAtSuccess = collection.read(id)?.get('fileInfo');
+      });
+      const before = performance.now();
+
+      await controller.uploadEntry(id);
+
+      expect(metrics.succeeded).toHaveBeenCalledWith(expect.any(Number), 'url', 4242);
+      const startedAt = metrics.succeeded.mock.calls[0]?.[0] ?? Number.NaN;
+      expect(startedAt).toBeGreaterThanOrEqual(before);
+      expect(startedAt).toBeLessThanOrEqual(performance.now());
+      // Recorded before the write-back that makes the collection report the upload's end.
+      expect(fileInfoAtSuccess).toBeNull();
+      expect(metrics.failed).not.toHaveBeenCalled();
+    });
+
+    it('starts the clock once the upload starts, not while its validators run', async () => {
+      vi.useFakeTimers({ toFake: ['performance'] });
+      let validate!: () => void;
+      const { container, controller, collection } = setup({
+        whenValidated: () =>
+          new Promise<void>((resolve) => {
+            validate = resolve;
+          }),
+      });
+      const metrics = spyMetrics(container);
+      const id = collection.add({ file: new File(['x'], 'a.txt') });
+
+      const pending = controller.uploadEntry(id);
+      vi.advanceTimersByTime(5000);
+      const validatedAt = performance.now();
+      validate();
+      await pending;
+
+      expect(metrics.succeeded.mock.calls[0]?.[0]).toBe(validatedAt);
+    });
+
+    it('reports a failed upload with when it started and its source', async () => {
+      mockUploadFile.mockRejectedValue(new UploadcareError('nope'));
+      const { container, controller, collection } = setup();
+      const metrics = spyMetrics(container);
+      const id = collection.add({ file: new File(['x'], 'a.txt'), source: 'local' });
+
+      await controller.uploadEntry(id);
+
+      expect(metrics.failed).toHaveBeenCalledWith(expect.any(Number), 'local');
+      expect(metrics.succeeded).not.toHaveBeenCalled();
+    });
+
+    it('reports no result for a cancelled upload', async () => {
+      const cancel = new CancelError('cancelled');
+      cancel.isCancel = true;
+      mockUploadFile.mockRejectedValue(cancel);
+      const { container, controller, collection } = setup();
+      const metrics = spyMetrics(container);
+      const id = collection.add({ file: new File(['x'], 'a.txt') });
+
+      await controller.uploadEntry(id);
+
+      expect(metrics.failed).not.toHaveBeenCalled();
+      expect(metrics.succeeded).not.toHaveBeenCalled();
+    });
+
+    it('reports nothing for a file its start listener removed', async () => {
+      const { container, controller, collection } = setup();
+      const metrics = spyMetrics(container);
+      const id = collection.add({ file: new File(['x'], 'a.txt') });
+
+      await controller.uploadEntry(id, () => collection.remove(id));
+
+      expect(metrics.failed).not.toHaveBeenCalled();
+      expect(metrics.succeeded).not.toHaveBeenCalled();
     });
   });
 

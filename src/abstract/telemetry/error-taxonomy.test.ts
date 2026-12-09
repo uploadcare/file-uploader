@@ -61,6 +61,35 @@ describe('describeError', () => {
   });
 });
 
+describe('describeError, a wrapped error', () => {
+  it('describes what an error wraps by its class and redacted message', () => {
+    const cause = Object.assign(new Error('Request to https://upload.uploadcare.com/base/ failed'), {
+      name: 'NetworkError',
+    });
+
+    expect(describeError(new Error('Something went wrong', { cause }))).toMatchObject({
+      errorClass: 'Error',
+      error: 'Something went wrong',
+      causeClass: 'NetworkError',
+      causeError: 'Request to <url> failed',
+    });
+  });
+
+  it('describes a wrapped value that is not an error by its type', () => {
+    expect(describeError(new Error('Failed to create a group', { cause: 'a plain string' }))).toMatchObject({
+      causeClass: 'string',
+      causeError: 'a plain string',
+    });
+  });
+
+  it('says nothing of a cause an error does not have', () => {
+    const described = describeError(new Error('boom'));
+
+    expect(described).not.toHaveProperty('causeClass');
+    expect(described).not.toHaveProperty('causeError');
+  });
+});
+
 describe('redactErrorMessage', () => {
   it('replaces URLs and uuids, which name files and CDN hosts', () => {
     expect(

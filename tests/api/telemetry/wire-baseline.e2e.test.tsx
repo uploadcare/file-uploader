@@ -31,6 +31,8 @@ const normalize = (bodies: TelemetryBody[]): unknown => {
       }
       if (key === 'session_id' || key === 'app_version' || key === 'user_agent') return `<${key}>`;
       if (key === 'event_timestamp' || key === 'upload_progress_timestamp') return '<timestamp>';
+      // Upload timings (`batch`, `timings`): their shape is pinned, their values are the run's own.
+      if (key.endsWith('_ms') && typeof value === 'number') return '<ms>';
       if (key === 'location' && typeof value === 'string') return '<origin>';
       if (key === 'ctx_name' && typeof value === 'string') return '<ctx-name>';
       if (typeof value === 'string') return value.replace(UUID, '<uuid>').replace(location.origin, '<origin>');

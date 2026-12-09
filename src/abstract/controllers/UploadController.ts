@@ -21,13 +21,19 @@ import { PluginController } from '../managers/plugin';
 import { runFileHook } from '../managers/plugin/runFileHook';
 import { TelemetryManager } from '../managers/TelemetryManager';
 import { toOutputFileEntry } from '../outputFileEntry';
+import type { TypedData } from '../TypedData';
+import { fileDetails } from '../telemetry/error-reports';
+import { UploadMetrics } from '../telemetry/upload-metrics';
 import type { Uid } from '../Uid';
+import type { UploadEntryData } from '../uploadEntrySchema';
 import { ConfigController } from './ConfigController';
 import { SecureUploadsController } from './SecureUploadsController';
 import { UploadCollectionController } from './UploadCollectionController';
 import { UploadCollectionEventsController } from './UploadCollectionEventsController';
 import { UploadFileEventsController } from './UploadFileEventsController';
 import { ValidationController } from './ValidationController';
+
+type Entry = TypedData<UploadEntryData>;
 
 /**
  * DOM-free upload engine — owns the upload-client queue and the per-entry
@@ -54,6 +60,7 @@ export class UploadController {
   @inject(UploadFileEventsController) private readonly _fileEvents!: UploadFileEventsController;
   @inject(SecureUploadsController) private readonly _secureUploads!: SecureUploadsController;
   @inject(TelemetryManager) private readonly _telemetry!: TelemetryManager;
+  @inject(UploadMetrics) private readonly _metrics!: UploadMetrics;
   // Thunk: `ValidationController` reaches this class back through `UploaderPublicApi`, which validators receive.
   @inject(() => ValidationController) private readonly _validation!: ValidationController;
   // Thunk: it reads the upload batch back from this class.
@@ -74,6 +81,8 @@ export class UploadController {
   readonly #activeBatch = new Set<Uid>();
   // Uids of the batch whose `uploadEntry` has not finished: once none is left, the next `uploadEntries` starts a new batch.
   readonly #inFlight = new Set<Uid>();
+  // Uploads started per entry, so a failed one can say whether it was a retry.
+  readonly #attempts = new WeakMap<Entry, number>();
 
   /**
    * Container lifecycle hook — runs after the container has tagged + cached this
@@ -250,6 +259,9 @@ export class UploadController {
     if (abortController.signal.aborted) {
       return;
     }
+    const startedAt = performance.now();
+    const attempt = (this.#attempts.get(entry) ?? 0) + 1;
+    this.#attempts.set(entry, attempt);
 
     // Destroying the ctx cancels the request (and any `beforeUpload` hook) the way removing the file does: nothing
     // is sent once the uploader is gone. Removed once the upload settles, so listeners don't pile up on the ctx.
@@ -319,6 +331,8 @@ export class UploadController {
       };
 
       const fileInfo = await lifetime.guard(this._queue.add(uploadTask));
+      // Before the write-back: it is what makes the collection report the upload's end.
+      this._metrics.succeeded(startedAt, entry.get('source'), fileInfo.size);
       entry.setMany({
         fileInfo,
         isQueuedForUploading: false,
@@ -362,11 +376,27 @@ export class UploadController {
       }
 
       if (!isCancelError) {
-        this._telemetry.sendEventError(cause, 'file upload. Failed to upload file', 'upload');
+        this._metrics.failed(startedAt, entry.get('source'));
+        this._telemetry.sendEventError(cause, 'file upload. Failed to upload file', 'upload', {
+          operation: this._uploadMethod(entry),
+          details: {
+            ...fileDetails(entry.values),
+            retry: attempt > 1,
+            elapsedMs: Math.round(performance.now() - startedAt),
+          },
+        });
       }
     } finally {
       lifetime.signal.removeEventListener('abort', abortOnTeardown);
     }
+  }
+
+  /** How upload-client sends an entry: a file directly or in parts, from a URL, or a file already uploaded. */
+  private _uploadMethod(entry: Entry): 'base' | 'multipart' | 'from-url' | 'from-uploaded' | 'none' {
+    const file = entry.get('file');
+    if (file instanceof Blob) return file.size >= this._config.get('multipartMinFileSize') ? 'multipart' : 'base';
+    if (entry.get('externalUrl')) return 'from-url';
+    return entry.get('uuid') ? 'from-uploaded' : 'none';
   }
 
   public destroy(): void {

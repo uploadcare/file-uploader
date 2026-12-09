@@ -45,34 +45,101 @@ describe('describeFeatures', () => {
     expect(customPlugins).toBe(2);
   });
 
-  it('reports flags and enums as they are, and the integrator-valued options only as set', () => {
+  it('reports no option left at its default', () => {
+    expect(describeFeatures(getterOf(), null).features).toEqual({});
+  });
+
+  it('reports each option the integrator changed with its value', () => {
     const { features } = describeFeatures(
       getterOf({
         multiple: false,
-        cameraModes: 'photo',
+        maxLocalFileSizeBytes: 5_000_000,
+        filesViewMode: 'grid',
         imageShrink: '800x600 80%',
-        secureSignature: 'secret-signature',
-        metadata: { userId: 'secret-user' },
-        fileValidators: [() => undefined],
-        collectionValidators: [],
+        cdnCname: 'https://cdn.example.com',
+        cameraModes: 'photo',
+        cloudImageEditorMaskHref: null,
+        pubkey: 'pk',
       }),
       null,
     );
 
     expect(features).toEqual({
       multiple: false,
-      confirmUpload: false,
-      removeCopyright: false,
-      useCloudImageEditor: true,
+      maxLocalFileSizeBytes: 5_000_000,
+      filesViewMode: 'grid',
+      imageShrink: '800x600 80%',
+      cdnCname: 'https://cdn.example.com',
       cameraModes: 'photo',
-      imageShrink: true,
-      secureSignature: true,
-      secureUploadsSignatureResolver: false,
-      metadata: true,
-      fileValidators: true,
-      collectionValidators: false,
+      pubkey: 'pk',
     });
-    expect(JSON.stringify(features)).not.toMatch(/secret|800x600/);
+  });
+
+  it('reports a credential, the integrator or end user data, a camera constraint only as set', () => {
+    const { features } = describeFeatures(
+      getterOf({
+        authToken: 'secret-token',
+        secureSignature: 'secret-signature',
+        remoteTabSessionKey: 'secret-session',
+        metadata: { userId: 'secret-user' },
+        cameraConstraints: { video: { deviceId: 'secret-device' } },
+      }),
+      null,
+    );
+
+    expect(features).toEqual({
+      authToken: true,
+      secureSignature: true,
+      remoteTabSessionKey: true,
+      metadata: true,
+      cameraConstraints: true,
+    });
+    expect(JSON.stringify(features)).not.toContain('secret');
+  });
+
+  it('reports an object, a list or a callback only as set', () => {
+    const { features } = describeFeatures(
+      getterOf({
+        localeDefinitionOverride: { en: { 'upload-files': 'Send them' } },
+        fileValidators: [() => undefined],
+        iconHrefResolver: () => 'icon',
+        metadata: () => ({ userId: 'secret-user' }),
+      }),
+      null,
+    );
+
+    expect(features).toEqual({
+      localeDefinitionOverride: true,
+      fileValidators: true,
+      iconHrefResolver: true,
+      metadata: true,
+    });
+    expect(JSON.stringify(features)).not.toMatch(/Send them|secret/);
+  });
+
+  it('does not report a list set empty where the default is empty', () => {
+    expect(describeFeatures(getterOf({ fileValidators: [], collectionValidators: [] }), null).features).toEqual({});
+  });
+
+  it('does not report the CDN host the config derives from the pubkey, only a custom one', () => {
+    const derived = describeFeatures(getterOf({ pubkey: 'pk', cdnCname: 'https://1s4oyld5dc.ucarecd.net' }), null);
+    const custom = describeFeatures(getterOf({ pubkey: 'pk', cdnCname: 'https://cdn.secret-company.com' }), null);
+
+    expect(derived.features).toEqual({ pubkey: 'pk' });
+    expect(custom.features).toEqual({ pubkey: 'pk', cdnCname: 'https://cdn.secret-company.com' });
+  });
+
+  it('does not report camera modes the config derived from enableVideoRecording or defaultCameraMode', () => {
+    const fromVideoFlag = describeFeatures(getterOf({ enableVideoRecording: false, cameraModes: 'photo' }), null);
+    const fromDefaultMode = describeFeatures(
+      getterOf({ defaultCameraMode: 'video', cameraModes: 'video, photo' }),
+      null,
+    );
+    const set = describeFeatures(getterOf({ cameraModes: 'photo' }), null);
+
+    expect(fromVideoFlag.features).toEqual({ enableVideoRecording: false });
+    expect(fromDefaultMode.features).toEqual({ defaultCameraMode: 'video' });
+    expect(set.features).toEqual({ cameraModes: 'photo' });
   });
 });
 

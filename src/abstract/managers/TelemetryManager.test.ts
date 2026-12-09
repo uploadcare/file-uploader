@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ConfigType } from '../../types/index';
 import { REDACTED } from '../../utils/redactSecrets';
 import type { ActivityId } from '../activity-constants';
@@ -11,7 +11,14 @@ import { EventEmitter, EventType, InternalEventType } from '../EventEmitter';
 import { FeatureUsage } from '../telemetry/feature-usage';
 import { TelemetryManager } from './TelemetryManager';
 
-const sendEventMock = vi.hoisted(() => vi.fn(async (_payload: Record<string, unknown>) => {}));
+/** What `TelemetryAPIService.sendEvent` resolves to: it never throws for a failed request, it reports one. */
+type SendResult = { ok: true; value: unknown } | { ok: false; error: Error };
+
+const sendEventMock = vi.hoisted(() =>
+  vi.fn(
+    async (_payload: Record<string, unknown>, _options?: RequestInit): Promise<SendResult> => ({ ok: true, value: {} }),
+  ),
+);
 
 vi.mock('@uploadcare/quality-insights', () => ({
   TelemetryAPIService: class {
@@ -622,6 +629,9 @@ describe('TelemetryManager', () => {
       errorClass: 'Error',
       retryable: false,
       error: 'boom',
+      online: true,
+      uptimeMs: expect.any(Number),
+      count: 1,
     });
   });
 
@@ -634,6 +644,84 @@ describe('TelemetryManager', () => {
 
     const payload = sendEventMock.mock.calls[0]?.[0] as { payload: { metadata: Record<string, unknown> } };
     expect(payload.payload.metadata).toMatchObject({ text: 'Error in file upload', stage: 'upload' });
+  });
+
+  it('sendEventError reports where within the stage, the connection and the uptime', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+    const { manager, enable } = setup({ solution: 'uc-file-uploader-regular', activity: 'upload-list' });
+    enable();
+    vi.advanceTimersByTime(1234);
+
+    manager.sendEventError(new Error('boom'), 'file upload', 'upload', { operation: 'multipart' });
+    await flush();
+
+    const payload = sendEventMock.mock.calls[0]?.[0] as { payload: { metadata: Record<string, unknown> } };
+    expect(payload.payload.metadata).toMatchObject({
+      operation: 'multipart',
+      online: navigator.onLine,
+      uptimeMs: 1234,
+      count: 1,
+    });
+    // The solution and the activity are the event's own root fields, not repeated in `metadata`.
+    expect(payload.payload.metadata).not.toHaveProperty('solution');
+    expect(payload.payload.metadata).not.toHaveProperty('activity');
+    expect(payload).toMatchObject({ component: 'uc-file-uploader-regular', activity: 'upload-list' });
+  });
+
+  it('sendEventError hands every error to the grouping the upload stack set, instead of sending it', async () => {
+    const { manager, enable } = setup();
+    enable();
+    const group = vi.fn();
+    manager.groupErrors(group);
+
+    manager.sendEventError(new Error('boom'), 'file upload', 'upload', { details: { bytes: 10 } });
+    await flush();
+
+    expect(sendEventMock).not.toHaveBeenCalled();
+    expect(group).toHaveBeenCalledWith(expect.objectContaining({ error: 'boom', stage: 'upload' }), { bytes: 10 });
+  });
+
+  it.each([
+    ['telemetry is off', (t: ReturnType<typeof setup>) => t.setConfig('qualityInsights', false)],
+    ['the ctx is destroyed', (t: ReturnType<typeof setup>) => t.container.dispose()],
+  ])('sendEventError reports nothing, and reads nothing, once %s', async (_, end) => {
+    const t = setup();
+    t.enable();
+    const group = vi.fn();
+    t.manager.groupErrors(group);
+    end(t);
+
+    expect(() => t.manager.sendEventError(new Error('boom'), 'file upload', 'upload')).not.toThrow();
+    await flush();
+
+    expect(group).not.toHaveBeenCalled();
+    expect(sendEventMock).not.toHaveBeenCalled();
+  });
+
+  it('sendErrorEvent sends one error-event with what it is given', async () => {
+    const { manager, enable } = setup();
+    enable();
+
+    manager.sendErrorEvent({
+      event: 'error',
+      text: 'Error in file upload',
+      stage: 'upload',
+      operation: 'base',
+      errorClass: 'Error',
+      code: undefined,
+      status: undefined,
+      retryable: false,
+      error: 'boom',
+      online: true,
+      uptimeMs: 5,
+      count: 3,
+      details: { bytes: { min: 1, max: 9 } },
+    });
+    await flush();
+
+    const payload = sendEventMock.mock.calls[0]?.[0] as { eventType: string; payload: { metadata: unknown } };
+    expect(payload.eventType).toBe(InternalEventType.ERROR_EVENT);
+    expect(payload.payload.metadata).toMatchObject({ count: 3, details: { bytes: { min: 1, max: 9 } } });
   });
 
   it('sendEventError defaults the context to "unknown"', async () => {
@@ -719,9 +807,10 @@ describe('TelemetryManager', () => {
         distribution: 'source',
         activeFeatures: ['local'],
         customPlugins: 0,
-        features: { multiple: true },
       });
-      expect(change?.payload.metadata).toMatchObject({ features: { multiple: false } });
+      // Only what the integrator changed from its default: nothing yet, then `multiple`.
+      expect(init?.payload.metadata).toHaveProperty('features', {});
+      expect(change?.payload.metadata).toHaveProperty('features', { multiple: false });
     });
 
     it('sends the usage counted since the last upload end with the next one, then starts over', async () => {
@@ -750,6 +839,40 @@ describe('TelemetryManager', () => {
       const payload = sendEventMock.mock.calls[0]?.[0] as { payload: Record<string, unknown> };
       expect(payload.payload).toEqual({ location: location.origin });
       expect(container.get(FeatureUsage).drain()).toEqual({ 'image-shrink': { shrunk: 1 } });
+    });
+
+    it('adds what the upload stack reports to each upload end, telling it whether the upload succeeded', async () => {
+      const { manager, emitOnBus } = setup();
+      const report = vi.fn((isSuccess: boolean) =>
+        isSuccess ? { timings: { firstFileMs: 1, firstUploadMs: 2 } } : {},
+      );
+      manager.reportOnUploadEnd(report);
+
+      emitOnBus(EventType.COMMON_UPLOAD_FAILED, {} as never);
+      await flush();
+      vi.setSystemTime(1_700_000_000_500);
+      emitOnBus(EventType.COMMON_UPLOAD_SUCCESS, {} as never);
+      await flush();
+
+      expect(report.mock.calls).toEqual([[false], [true]]);
+      const metadata = sendEventMock.mock.calls.map(([body]) => (body as { payload: { metadata?: unknown } }).payload);
+      expect(metadata[0]).toEqual({ location: location.origin, metadata: { usage: {} } });
+      expect(metadata[1]).toEqual({
+        location: location.origin,
+        metadata: { usage: {}, timings: { firstFileMs: 1, firstUploadMs: 2 } },
+      });
+    });
+
+    it('asks the upload stack for no report on any other event', async () => {
+      const { manager, emitOnBus } = setup();
+      const report = vi.fn(() => ({}));
+      manager.reportOnUploadEnd(report);
+
+      emitOnBus(EventType.DONE_CLICK, {} as never);
+      await flush();
+
+      expect(sendEventMock).toHaveBeenCalledOnce();
+      expect(report).not.toHaveBeenCalled();
     });
   });
 
@@ -846,6 +969,110 @@ describe('TelemetryManager', () => {
     });
   });
 
+  describe('delivery', () => {
+    /** What `quality-insights` reports when `fetch` itself rejected, as a browser refusing `keepalive` makes it. */
+    const fetchFailure = (): SendResult => ({
+      ok: false,
+      error: new Error('Error fetching data from "https://tlm.uploadcare.com/api/v1/events". Error: TypeError'),
+    });
+    const optionsOfCall = (index: number) => sendEventMock.mock.calls[index]?.[1];
+
+    it('sends with keepalive, so a request still on the network when the page goes away is not cancelled', async () => {
+      const { manager } = setup();
+
+      manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+      await flush();
+
+      expect(optionsOfCall(0)).toEqual({ keepalive: true });
+    });
+
+    it('sends an event again without keepalive when the browser refuses it, and every later one without', async () => {
+      const { manager } = setup();
+      sendEventMock.mockResolvedValueOnce(fetchFailure());
+
+      manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+      await flush();
+      vi.setSystemTime(1_700_000_000_500);
+      manager.sendEvent({ eventType: EventType.MODAL_OPEN });
+      await flush();
+
+      expect(sendEventMock.mock.calls.map(([body, options]) => [body.eventType, options])).toEqual([
+        [InternalEventType.INIT_SOLUTION, { keepalive: true }],
+        [InternalEventType.INIT_SOLUTION, undefined],
+        [EventType.MODAL_OPEN, undefined],
+      ]);
+    });
+
+    it('does not send again after a response that was not OK: the request arrived', async () => {
+      const { manager } = setup();
+      sendEventMock.mockResolvedValueOnce({ ok: false, error: new Error('Got non-200 response. Status: 500') });
+
+      manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+      await flush();
+      vi.setSystemTime(1_700_000_000_500);
+      manager.sendEvent({ eventType: EventType.MODAL_OPEN });
+      await flush();
+
+      expect(sendEventMock.mock.calls.map(([, options]) => options)).toEqual([
+        { keepalive: true },
+        { keepalive: true },
+      ]);
+    });
+
+    it('does not try again once the ctx is destroyed: that would be a new request from a destroyed uploader', async () => {
+      const { manager, container } = setup();
+      let refuse!: (result: SendResult) => void;
+      sendEventMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          refuse = resolve;
+        }),
+      );
+
+      manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+      await flush();
+      container.dispose();
+      refuse(fetchFailure());
+      await flush();
+
+      expect(sendEventMock).toHaveBeenCalledOnce();
+    });
+
+    it('lets a request already sent finish when the ctx is destroyed: it carries no abort signal', async () => {
+      const { manager, container } = setup();
+      let respond!: (result: SendResult) => void;
+      sendEventMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+      );
+
+      manager.sendEvent({ eventType: EventType.DONE_CLICK });
+      await flush();
+      container.dispose();
+      respond({ ok: true, value: {} });
+      await flush();
+
+      expect(optionsOfCall(0)).not.toHaveProperty('signal');
+    });
+
+    it('starts every request at once: none waits behind another still on the network', async () => {
+      const { manager } = setup();
+      const respond = sendEventMock.getMockImplementation();
+      sendEventMock.mockImplementation(() => new Promise(() => {}));
+      onTestFinished(() => {
+        sendEventMock.mockImplementation(respond ?? (async () => ({ ok: true, value: {} })));
+      });
+
+      // Distinct actions, so the repeat check keeps each one.
+      for (let i = 0; i < 15; i++) {
+        manager.sendActionEvent(`action-${i}`, undefined);
+      }
+      await flush();
+
+      expect(sendEventMock).toHaveBeenCalledTimes(15);
+    });
+  });
+
   describe('failures', () => {
     const verboseLines = (spy: { mock: { calls: unknown[][] } }) =>
       spy.mock.calls.map((args) => args.filter((arg) => typeof arg === 'string').join(' '));
@@ -882,6 +1109,24 @@ describe('TelemetryManager', () => {
 
       expect(consoleLog).not.toHaveBeenCalled();
       expect(consoleError).not.toHaveBeenCalled();
+    });
+
+    it('logs a request that failed on the verbose tier, and keeps sending later events', async () => {
+      const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { manager, setConfig } = setup();
+      setConfig('debug', true);
+      sendEventMock.mockResolvedValueOnce({ ok: false, error: new Error('Got non-200 response. Status: 500') });
+
+      manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+      await flush();
+
+      expect(verboseLines(consoleLog).some((line) => line.includes('failed to send a telemetry event'))).toBe(true);
+      expect(consoleError).not.toHaveBeenCalled();
+      vi.setSystemTime(1_700_000_000_500);
+      manager.sendEvent({ eventType: EventType.MODAL_OPEN });
+      await flush();
+      expect(sendEventMock).toHaveBeenCalledTimes(2);
     });
 
     it('logs a config change it cannot compare (a cyclic value) on the verbose tier, without sending it', async () => {

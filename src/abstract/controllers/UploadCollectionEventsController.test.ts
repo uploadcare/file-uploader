@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ControllerContainer } from '../di/ControllerContainer';
 import { UploaderEventType } from '../EventBus';
 import { EventEmitter } from '../EventEmitter';
+import { ErrorReports } from '../telemetry/error-reports';
 import type { Uid } from '../Uid';
 import { CollectionStateController } from './CollectionStateController';
 import { ConfigController } from './ConfigController';
@@ -19,7 +20,7 @@ const setup = () => {
   container.get(ConfigController).set('confirmUpload', true);
   const failedEmits = () => emit.mock.calls.filter(([type]) => type === UploaderEventType.COMMON_UPLOAD_FAILED);
   const fail = (uid: Uid) => collection.read(uid)!.set('errors', [{ type: 'X', message: 'm' }] as never);
-  return { collection, collectionState, events, failedEmits, fail };
+  return { container, collection, collectionState, events, failedEmits, fail };
 };
 
 describe('UploadCollectionEventsController.emitCommonFailedIfSettled', () => {
@@ -42,6 +43,30 @@ describe('UploadCollectionEventsController.emitCommonFailedIfSettled', () => {
     t.events.emitCommonFailedIfSettled();
 
     expect(t.failedEmits()).toHaveLength(1);
+  });
+
+  it('reports a collection error without a type, as a custom one, once', () => {
+    const t = setup();
+    t.collection.add({ fileName: 'a.txt' });
+    t.collectionState.set('collectionErrors', [{ message: 'm' }] as never);
+
+    t.events.emitCommonFailedIfSettled();
+    t.events.emitCommonFailedIfSettled();
+
+    expect(t.failedEmits()).toHaveLength(1);
+  });
+
+  it('reports each new collection error as a rejection, once', () => {
+    const t = setup();
+    const rejected = vi.spyOn(t.container.get(ErrorReports), 'rejected').mockImplementation(() => {});
+    t.fail(t.collection.add({ fileName: 'a.txt' }));
+    t.collectionState.set('collectionErrors', [{ type: 'TOO_MANY_FILES', message: 'm' }] as never);
+
+    t.events.emitCommonFailedIfSettled();
+    t.events.emitCommonFailedIfSettled();
+
+    // The file's own failure is reported with it (`UploadFileEventsController.failed`), not here.
+    expect(rejected.mock.calls).toEqual([['TOO_MANY_FILES', 'collection']]);
   });
 
   it('waits while another file still uploads, queues or validates', () => {

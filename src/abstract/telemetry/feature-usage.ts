@@ -1,4 +1,7 @@
+import { isPrefixedCdnBase } from '@uploadcare/cname-prefix/async';
 import type { ConfigType } from '../../types/index';
+import { SECRET_KEYS } from '../../utils/redactSecrets';
+import { initialConfig } from '../config/initialConfig';
 import type { ConfigGetter, LazyPluginEntry } from '../managers/plugin/LazyPluginLoader';
 import { DISTRIBUTION } from './distribution';
 
@@ -8,37 +11,46 @@ const FIRST_PARTY_PLUGINS: ReadonlySet<string> = new Set(['unsplash']);
 /** Whether a configured plugin is one of ours, whose id can be reported; an integrator's id is theirs. */
 export const isFirstPartyPlugin = (id: string): boolean => FIRST_PARTY_PLUGINS.has(id);
 
-/** Options reported as they are: flags and enums, never free text. */
-const REPORTED_AS_IS = [
-  'multiple',
-  'confirmUpload',
-  'removeCopyright',
-  'useCloudImageEditor',
-  'cameraModes',
-] as const satisfies readonly (keyof ConfigType)[];
+const isEmptyArray = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
 
-/** Options reported only as set or not: their values are the integrator's own (secrets, metadata, callbacks). */
-const REPORTED_AS_SET = [
-  'imageShrink',
-  'secureSignature',
-  'secureUploadsSignatureResolver',
+/**
+ * Options reported only as set, whatever their value: credentials (the end user's remote-tab session key among them),
+ * the integrator's own key/values, and camera constraints, which can name the user's devices.
+ */
+const SET_ONLY: ReadonlySet<keyof ConfigType> = new Set<keyof ConfigType>([
+  ...SECRET_KEYS,
+  'remoteTabSessionKey',
   'metadata',
-  'fileValidators',
-  'collectionValidators',
-] as const satisfies readonly (keyof ConfigType)[];
+  'cameraConstraints',
+]);
 
-const isSet = (value: unknown): boolean => (Array.isArray(value) ? value.length > 0 : Boolean(value));
+/**
+ * Whether the config derived `key`'s value itself rather than taking the integrator's: `<uc-config>` rewrites
+ * `cdnCname` to the pubkey's own CDN host, and `cameraModes` from `enableVideoRecording`/`defaultCameraMode` (which
+ * are reported themselves when set).
+ */
+const isDerived = (key: keyof ConfigType, get: ConfigGetter): boolean =>
+  key === 'cdnCname'
+    ? isPrefixedCdnBase(get('cdnCname'), get('cdnCnamePrefixed'))
+    : key === 'cameraModes' && (get('enableVideoRecording') !== null || get('defaultCameraMode') !== null);
 
 /**
  * Which features an uploader has on, for `init-solution` and `change-config`: how it was delivered, the built-in
- * plugins it enabled (by id), how many plugins of the integrator's own it runs (never their ids), and the reported
- * options. Reads config only, so it says the same before the plugins have loaded as after.
+ * plugins it enabled (by id), how many plugins of the integrator's own it runs (never their ids), and `features`: every
+ * option the integrator changed from its default, with its value. A value that is not a string, number, flag or null
+ * (an object, a list, a callback) goes out as `true`, as does every {@link SET_ONLY} option. Reads config only, so it
+ * says the same before the plugins have loaded as after.
  */
 export const describeFeatures = (get: ConfigGetter, lazyPlugins: readonly LazyPluginEntry[] | null) => {
   const plugins = get('plugins');
-  const features: Record<string, boolean | string> = {};
-  for (const key of REPORTED_AS_IS) features[key] = get(key);
-  for (const key of REPORTED_AS_SET) features[key] = isSet(get(key));
+  const features: Record<string, string | number | boolean | null> = {};
+  for (const key of Object.keys(initialConfig) as (keyof ConfigType)[]) {
+    const value = get(key);
+    const fallback = initialConfig[key];
+    if (Object.is(value, fallback) || (isEmptyArray(value) && isEmptyArray(fallback)) || isDerived(key, get)) continue;
+    features[key] =
+      SET_ONLY.has(key) || (typeof value === 'object' && value !== null) || typeof value === 'function' ? true : value;
+  }
   return {
     distribution: DISTRIBUTION,
     activeFeatures: [
