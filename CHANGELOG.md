@@ -1,3 +1,9 @@
+## [1.37.2](https://github.com/uploadcare/file-uploader/compare/v1.37.1...v1.37.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **thumb:** request a larger thumbnail when its box grows ([#1128](https://github.com/uploadcare/file-uploader/issues/1128)) ([eea96a3](https://github.com/uploadcare/file-uploader/commit/eea96a3765da2c18df1d82d06df1ffde3a63f4d2)), closes [#1127](https://github.com/uploadcare/file-uploader/issues/1127)
 ## [1.37.1](https://github.com/uploadcare/file-uploader/compare/v1.37.0...v1.37.1) (2026-12-08)
 
 
