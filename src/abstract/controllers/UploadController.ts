@@ -362,7 +362,7 @@ export class UploadController {
       }
 
       if (!isCancelError) {
-        this._telemetry.sendEventError(cause, 'file upload. Failed to upload file');
+        this._telemetry.sendEventError(cause, 'file upload. Failed to upload file', 'upload');
       }
     } finally {
       lifetime.signal.removeEventListener('abort', abortOnTeardown);

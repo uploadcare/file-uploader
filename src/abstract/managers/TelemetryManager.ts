@@ -9,6 +9,7 @@ import { initialConfig } from '../config/initialConfig';
 import { controllerLogger } from '../controllerLogger';
 import { AppInfo } from '../controllers/AppInfo';
 import { ConfigController } from '../controllers/ConfigController';
+import { LazyPluginsController } from '../controllers/LazyPluginsController';
 import { RouterController } from '../controllers/RouterController';
 import { lifetimeOf } from '../di/ControllerContainer';
 import { Disposables } from '../di/Disposables';
@@ -16,6 +17,9 @@ import { inject } from '../di/inject';
 import { EventBus } from '../EventBus';
 import type { EventKey, InternalEventKey } from '../EventEmitter';
 import { EventType, InternalEventType } from '../EventEmitter';
+import { describeError, type ErrorStage } from '../telemetry/error-taxonomy';
+import { describeFeatures, FeatureUsage, isFirstPartyPlugin } from '../telemetry/feature-usage';
+import type { TelemetryActionArgs, TelemetryActionName } from '../telemetry/telemetry-events';
 
 type CommonEventType = InternalEventKey | EventKey;
 
@@ -38,6 +42,10 @@ const EXCLUDED_EVENTS: ReadonlySet<CommonEventType> = new Set([
   EventType.FILE_UPLOAD_PROGRESS,
   EventType.FILE_UPLOAD_SUCCESS,
   EventType.FILE_UPLOAD_FAILED,
+  // Per file too; and with the file's details left out, its reports are identical, so the duplicate check would keep
+  // a timing-dependent number of them. No event counts the files yet: the upload's end sends no payload fields, and
+  // a per-upload batch summary that counts them is still to come.
+  EventType.FILE_URL_CHANGED,
 ]);
 
 /**
@@ -47,8 +55,8 @@ const EXCLUDED_EVENTS: ReadonlySet<CommonEventType> = new Set([
  * `AppInfo`/`RouterController` lazily.
  *
  * `init()` subscribes to `bus.onAny` and forwards every emitted event to
- * `sendEvent`. The bus fires on every `EventEmitter.emit`, so telemetry sees
- * every dispatched event.
+ * `sendEvent` by its name, without its payload. The bus fires on every
+ * `EventEmitter.emit`, so telemetry sees every dispatched event.
  */
 export class TelemetryManager {
   // Container-resolved collaborators. `ConfigController` is a
@@ -58,6 +66,8 @@ export class TelemetryManager {
   @inject(() => EventBus) private readonly _bus!: EventBus;
   @inject(() => AppInfo) private readonly _appInfo!: AppInfo;
   @inject(() => RouterController) private readonly _router!: RouterController;
+  @inject(() => LazyPluginsController) private readonly _lazyPlugins!: LazyPluginsController;
+  @inject(FeatureUsage) private readonly _usage!: FeatureUsage;
 
   // Per-ctx gated logger: the verbose tier prints only when THIS ctx's `debug`
   // config is on; ctx-name + gate resolve lazily at log time via the container
@@ -93,10 +103,16 @@ export class TelemetryManager {
     // is isolate-and-warn (see `EventBus.emit`), so a throw here can't break the
     // fan-out — no extra try/catch needed around this observer.
     this.#disposables.add(
-      this._bus.onAny((type, payload) =>
+      // By name only: a public event's payload carries file names, uuids and CDN URLs, and reading it would build a
+      // collection's file entries and hide the late-read warning from the integrator's own handler.
+      this._bus.onAny((type) =>
         this.sendEvent({
           eventType: type as CommonEventType,
-          payload: (payload ?? undefined) as Record<string, unknown> | undefined,
+          // An upload's end also carries the feature usage counted since the last one (images shrunk, …).
+          payload:
+            type === EventType.COMMON_UPLOAD_SUCCESS || type === EventType.COMMON_UPLOAD_FAILED
+              ? { metadata: { usage: this._usage.drain() } }
+              : undefined,
         }),
       ),
     );
@@ -158,10 +174,16 @@ export class TelemetryManager {
   private _sanitizedConfig(): TelemetryState['config'] {
     // As in v1: the payload leaves the browser, and a configured `authToken` or `secureSignature` would leave with it.
     const config: Record<string, unknown> = redactSecrets(this._config);
-    // Not a credential, but integrator constraints can carry device IDs, which identify the user's hardware.
-    if (config.cameraConstraints) {
-      config.cameraConstraints = REDACTED;
+    // Not credentials, but the integrator's own: constraints can carry device IDs, which identify the user's hardware;
+    // `metadata` is their key/values. Only whether each is set goes out.
+    for (const key of ['cameraConstraints', 'metadata'] as const) {
+      if (config[key]) {
+        config[key] = REDACTED;
+      }
     }
+    // Ours by id, each of theirs redacted: their ids are theirs, and adding or removing one must still read as a
+    // config change, or `change-config` would skip it and the features it reports go stale.
+    config.plugins = this._config.plugins.map((plugin) => (isFirstPartyPlugin(plugin.id) ? plugin.id : REDACTED));
     return config as TelemetryState['config'];
   }
 
@@ -176,6 +198,11 @@ export class TelemetryManager {
     const result: Pick<TelemetryState, 'eventType'> & Partial<Pick<TelemetryState, 'payload' | 'config'>> = { ...body };
     if (body.eventType === InternalEventType.INIT_SOLUTION || body.eventType === InternalEventType.CHANGE_CONFIG) {
       result.config = this._sanitizedConfig();
+      // Dashboards read only `metadata`, so the features go there; the config snapshot above stays for the rest.
+      payload.metadata = {
+        ...(payload.metadata as Record<string, unknown> | undefined),
+        ...describeFeatures((key) => this._configController.get(key), this._lazyPlugins.get()),
+      };
     }
 
     return {
@@ -266,23 +293,36 @@ export class TelemetryManager {
     );
   }
 
-  /** Report an error to telemetry. A failed send is logged on the verbose tier only (see `sendEvent`). */
-  public sendEventError(error: unknown, context = 'unknown'): void {
+  /**
+   * Report an error to telemetry: `context` says what failed (sent as `text`, read by dashboards), `stage` where.
+   * The error itself is described by its class, Upload API code and status, and its message redacted
+   * (`describeError`). A failed send is logged on the verbose tier only (see `sendEvent`).
+   */
+  public sendEventError(error: unknown, context = 'unknown', stage: ErrorStage = 'unknown'): void {
     this.sendEvent({
       eventType: InternalEventType.ERROR_EVENT,
       payload: {
-        metadata: {
-          event: 'error',
-          text: `Error in ${context}`,
-          // Non-`Error` throwables (strings, DOMException, …) have no `.message`;
-          // stringify them rather than reporting `undefined`.
-          error: error instanceof Error ? error.message : String(error),
-        },
+        metadata: { event: 'error', text: `Error in ${context}`, stage, ...describeError(error) },
       },
     });
   }
 
-  /** Report a UI action: `event` names it, `node` is the tag of the element that reported it. */
+  /**
+   * Report one of the uploader's own actions (`TelemetryActions`): `node` is the tag of the element that reported it.
+   * The list types both the name and its detail, so a new action is added there first.
+   */
+  public track<K extends TelemetryActionName>(
+    event: K,
+    node: string | undefined,
+    ...[detail]: TelemetryActionArgs<K>
+  ): void {
+    this.sendActionEvent(event, node, detail);
+  }
+
+  /**
+   * Report a UI action under any name, untyped. The uploader's own actions go through `track`; this stays for a
+   * plugin's file action, which reports under the action's own id.
+   */
   public sendActionEvent(event: string, node: string | undefined, extra: Record<string, unknown> = {}): void {
     this.sendEvent({
       eventType: InternalEventType.ACTION_EVENT,

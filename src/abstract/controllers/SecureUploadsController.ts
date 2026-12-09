@@ -68,6 +68,7 @@ export class SecureUploadsController {
           this._telemetry.sendEventError(
             err,
             'secureUploadsSignatureResolver. Secure signature resolving failed. Falling back to the previous one.',
+            'secure-signature',
           );
         }
       }

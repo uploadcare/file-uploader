@@ -53,7 +53,7 @@ export class EditorCropButtonControl extends EditorButtonControl {
       patch = { mirror: next };
     }
 
-    this.sendClickEvent(e, {
+    this.sendClickEvent('editor-transform', e, {
       operation: this.operation,
       next,
       prev,

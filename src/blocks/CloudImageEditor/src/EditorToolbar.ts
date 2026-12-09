@@ -410,7 +410,7 @@ export class EditorToolbar extends EditorBlock {
   }
 
   private readonly _handleCancel = (e: MouseEvent): void => {
-    this.sendClickEvent(e, {
+    this.sendClickEvent('editor-cancel', e, {
       action: 'cancel',
     });
     this._cancelPreload?.();
@@ -418,7 +418,7 @@ export class EditorToolbar extends EditorBlock {
   };
 
   private readonly _handleApply = (e: MouseEvent): void => {
-    this.sendClickEvent(e, {
+    this.sendClickEvent('editor-apply', e, {
       action: 'apply',
     });
     this.dispatchEvent(
@@ -431,7 +431,7 @@ export class EditorToolbar extends EditorBlock {
   };
 
   private readonly _handleApplySlider = (e: MouseEvent): void => {
-    this.sendClickEvent(e, {
+    this.sendClickEvent('editor-apply-slider', e, {
       action: 'apply-slider',
       operation: this._sliderRef.value?.selection ?? null,
     });
@@ -441,7 +441,7 @@ export class EditorToolbar extends EditorBlock {
   };
 
   private readonly _handleCancelSlider = (e: MouseEvent): void => {
-    this.sendClickEvent(e, {
+    this.sendClickEvent('editor-cancel-slider', e, {
       action: 'cancel-slider',
     });
     const slider = this._sliderRef.value;
@@ -460,7 +460,7 @@ export class EditorToolbar extends EditorBlock {
 
   private readonly _handleTabClick = (e: MouseEvent): void => {
     const id = (e.currentTarget as HTMLElement).getAttribute('data-id') as TabIdValue;
-    this.sendClickEvent(e, { tabId: id });
+    this.sendClickEvent('editor-tab-switch', e, { tabId: id });
     this._activateTab(id);
   };
 
@@ -478,7 +478,7 @@ export class EditorToolbar extends EditorBlock {
     }
 
     // Read from the slider now: its tooltip only catches up when it renders, after this click.
-    this.sendClickEvent(originalEvent, {
+    this.sendClickEvent('editor-filter-select', originalEvent, {
       operation: this._sliderRef.value?.selection ?? null,
     });
 
@@ -494,7 +494,7 @@ export class EditorToolbar extends EditorBlock {
     this._setShowSlider(true);
     this._currentOperation = e.operation;
 
-    this.sendClickEvent(e.originalEvent, {
+    this.sendClickEvent('editor-operation-select', e.originalEvent, {
       operation: this._sliderRef.value?.selection ?? null,
     });
 

@@ -25,7 +25,7 @@ export class UrlSource extends ChildBlock {
 
   private _handleUpload = (event: Event) => {
     event.preventDefault();
-    this._telemetry.sendActionEvent('upload-from-url', this.tagName);
+    this._telemetry.track('upload-from-url', this.tagName);
     const url = this._url.trim();
     if (!url) {
       return;

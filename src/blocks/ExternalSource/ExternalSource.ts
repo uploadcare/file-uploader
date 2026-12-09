@@ -202,7 +202,7 @@ export class ExternalSource extends ChildBlock {
       });
     }
     // Which source and how many files, never what they are.
-    this._telemetry.sendActionEvent('select-external-files', this.tagName, {
+    this._telemetry.track('select-external-files', this.tagName, {
       sourceId: externalSourceType,
       filesCount: selected.length,
     });

@@ -81,6 +81,7 @@ describe('Thumb fallbacks', () => {
     expect(sendEventError).toHaveBeenCalledWith(
       expect.any(Error),
       'thumbnail generation. Failed to generate thumb from file',
+      'thumbnail',
     );
   });
 
@@ -119,6 +120,7 @@ describe('Thumb fallbacks', () => {
     expect(sendEventError).toHaveBeenCalledWith(
       expect.any(Error),
       'thumbnail generation. Failed to generate thumb from file',
+      'thumbnail',
     );
   });
 

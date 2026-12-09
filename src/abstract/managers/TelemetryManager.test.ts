@@ -4,9 +4,11 @@ import { REDACTED } from '../../utils/redactSecrets';
 import type { ActivityId } from '../activity-constants';
 import { AppInfo } from '../controllers/AppInfo';
 import { ConfigController, type KnownConfig } from '../controllers/ConfigController';
+import { LazyPluginsController } from '../controllers/LazyPluginsController';
 import { RouterController } from '../controllers/RouterController';
 import { ControllerContainer } from '../di/ControllerContainer';
 import { EventEmitter, EventType, InternalEventType } from '../EventEmitter';
+import { FeatureUsage } from '../telemetry/feature-usage';
 import { TelemetryManager } from './TelemetryManager';
 
 const sendEventMock = vi.hoisted(() => vi.fn(async (_payload: Record<string, unknown>) => {}));
@@ -119,10 +121,11 @@ describe('TelemetryManager', () => {
     expect(typeof payload.sessionId).toBe('string');
   });
 
-  it('redacts only the credentials in the config snapshot, as v1 did', async () => {
+  it('redacts the credentials and the integrator own data in the config snapshot', async () => {
     const { manager, setConfig } = setup();
     setConfig('secureSignature', 'sig-secret');
     setConfig('metadata', { userId: 'integrator-data' });
+    setConfig('plugins', [{ id: 'my-secret-plugin', setup: () => {} }]);
 
     manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
     await flush();
@@ -130,9 +133,55 @@ describe('TelemetryManager', () => {
     const payload = sendEventMock.mock.calls[0]?.[0] as { config: Record<string, unknown> };
     expect(payload.config.secureSignature).toBe(REDACTED);
     expect(JSON.stringify(payload.config)).not.toContain('sig-secret');
+    // The integrator's own key/values and plugin ids: only whether they are set.
+    expect(payload.config.metadata).toBe(REDACTED);
+    expect(payload.config.plugins).toEqual([REDACTED]);
+    expect(JSON.stringify(payload.config)).not.toMatch(/integrator-data|my-secret-plugin/);
     // Everything else is sent as configured.
-    expect(payload.config.metadata).toEqual({ userId: 'integrator-data' });
     expect(payload.config.multiple).toBe(true);
+  });
+
+  it('keeps our own plugins by id in the config snapshot, the integrator ones redacted', async () => {
+    const { manager, setConfig } = setup();
+    setConfig('plugins', [
+      { id: 'unsplash', setup: () => {} },
+      { id: 'my-secret-plugin', setup: () => {} },
+    ]);
+
+    manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+    await flush();
+
+    const payload = sendEventMock.mock.calls[0]?.[0] as { config: Record<string, unknown> };
+    expect(payload.config.plugins).toEqual(['unsplash', REDACTED]);
+  });
+
+  it('reports a plugin added to the integrator ones as a config change, with the new count', async () => {
+    const { manager, setConfig } = setup();
+    const mine = { id: 'my-secret-plugin', setup: () => {} };
+    setConfig('plugins', [mine]);
+    manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+    await flush();
+    sendEventMock.mockClear();
+    vi.setSystemTime(1_700_000_000_500);
+
+    setConfig('plugins', [mine, { id: 'another-secret-plugin', setup: () => {} }]);
+    await flush();
+
+    expect(sendEventMock).toHaveBeenCalledTimes(1);
+    const payload = sendEventMock.mock.calls[0]?.[0] as { eventType: string; payload: { metadata: unknown } };
+    expect(payload.eventType).toBe(InternalEventType.CHANGE_CONFIG);
+    expect(payload.payload.metadata).toMatchObject({ customPlugins: 2 });
+    expect(JSON.stringify(payload)).not.toContain('secret-plugin');
+  });
+
+  it('sends unset integrator data in the config snapshot as it is', async () => {
+    const { manager } = setup();
+
+    manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+    await flush();
+
+    const payload = sendEventMock.mock.calls[0]?.[0] as { config: Record<string, unknown> };
+    expect(payload.config).toMatchObject({ metadata: null, plugins: [], cameraConstraints: null });
   });
 
   it('reports a null component when no solution is registered', async () => {
@@ -566,7 +615,25 @@ describe('TelemetryManager', () => {
 
     const payload = sendEventMock.mock.calls[0]?.[0] as { eventType: string; payload: { metadata: unknown } };
     expect(payload.eventType).toBe(InternalEventType.ERROR_EVENT);
-    expect(payload.payload.metadata).toEqual({ event: 'error', text: 'Error in upload', error: 'boom' });
+    expect(payload.payload.metadata).toEqual({
+      event: 'error',
+      text: 'Error in upload',
+      stage: 'unknown',
+      errorClass: 'Error',
+      retryable: false,
+      error: 'boom',
+    });
+  });
+
+  it('sendEventError reports the stage it was given', async () => {
+    const { manager, enable } = setup();
+    enable();
+
+    manager.sendEventError(new Error('boom'), 'file upload', 'upload');
+    await flush();
+
+    const payload = sendEventMock.mock.calls[0]?.[0] as { payload: { metadata: Record<string, unknown> } };
+    expect(payload.payload.metadata).toMatchObject({ text: 'Error in file upload', stage: 'upload' });
   });
 
   it('sendEventError defaults the context to "unknown"', async () => {
@@ -601,5 +668,239 @@ describe('TelemetryManager', () => {
     const payload = sendEventMock.mock.calls[0]?.[0] as { eventType: string; payload: { metadata: unknown } };
     expect(payload.eventType).toBe(InternalEventType.ACTION_EVENT);
     expect(payload.payload.metadata).toEqual({ tabId: 'crop', node: 'BUTTON', event: 'click', extra: 1 });
+  });
+
+  it('reports cameraConstraints as set, without its contents', async () => {
+    const { manager, setConfig } = setup();
+    // Device IDs identify the user's hardware, so they must not leave with the config snapshot.
+    setConfig('cameraConstraints', { video: { deviceId: 'secret-camera-id' } });
+
+    manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+    await flush();
+
+    const payload = sendEventMock.mock.calls[0]?.[0] as { config: Record<string, unknown> };
+    expect(payload.config.cameraConstraints).toBe(REDACTED);
+    expect(JSON.stringify(payload)).not.toContain('secret-camera-id');
+  });
+
+  it('reports several config changes made in one task as a single CHANGE_CONFIG', async () => {
+    const { manager, setConfig } = setup();
+    manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+    await flush();
+    sendEventMock.mockClear();
+    vi.setSystemTime(1_700_000_000_500);
+
+    setConfig('multiple', false);
+    setConfig('removeCopyright', true);
+    await flush();
+
+    expect(sendEventMock).toHaveBeenCalledTimes(1);
+    const payload = sendEventMock.mock.calls[0]?.[0] as { eventType: string; config: Record<string, unknown> };
+    expect(payload.eventType).toBe(InternalEventType.CHANGE_CONFIG);
+    expect(payload.config).toMatchObject({ multiple: false, removeCopyright: true });
+  });
+
+  describe('features', () => {
+    it('puts the features on in the metadata of init-solution and change-config', async () => {
+      const { manager, setConfig, container } = setup();
+      container.get(LazyPluginsController).set([
+        { id: 'local', configDeps: [], isEnabled: () => true, load: () => undefined },
+        { id: 'camera', configDeps: [], isEnabled: () => false, load: () => undefined },
+      ]);
+
+      manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+      await flush();
+      vi.setSystemTime(1_700_000_000_500);
+      setConfig('multiple', false);
+      await flush();
+
+      const [init, change] = sendEventMock.mock.calls.map(([body]) => body as { payload: { metadata: unknown } });
+      expect(init?.payload.metadata).toMatchObject({
+        distribution: 'source',
+        activeFeatures: ['local'],
+        customPlugins: 0,
+        features: { multiple: true },
+      });
+      expect(change?.payload.metadata).toMatchObject({ features: { multiple: false } });
+    });
+
+    it('sends the usage counted since the last upload end with the next one, then starts over', async () => {
+      const { emitOnBus, container } = setup();
+      const usage = container.get(FeatureUsage);
+      usage.count('image-shrink', 'shrunk');
+
+      emitOnBus(EventType.COMMON_UPLOAD_SUCCESS, {} as never);
+      await flush();
+      vi.setSystemTime(1_700_000_000_500);
+      emitOnBus(EventType.COMMON_UPLOAD_FAILED, {} as never);
+      await flush();
+
+      const metadata = sendEventMock.mock.calls.map(([body]) => (body as { payload: { metadata?: unknown } }).payload);
+      expect(metadata[0]).toMatchObject({ metadata: { usage: { 'image-shrink': { shrunk: 1 } } } });
+      expect(metadata[1]).toMatchObject({ metadata: { usage: {} } });
+    });
+
+    it('sends no usage with any other public event', async () => {
+      const { emitOnBus, container } = setup();
+      container.get(FeatureUsage).count('image-shrink', 'shrunk');
+
+      emitOnBus(EventType.DONE_CLICK, {} as never);
+      await flush();
+
+      const payload = sendEventMock.mock.calls[0]?.[0] as { payload: Record<string, unknown> };
+      expect(payload.payload).toEqual({ location: location.origin });
+      expect(container.get(FeatureUsage).drain()).toEqual({ 'image-shrink': { shrunk: 1 } });
+    });
+  });
+
+  describe('track', () => {
+    it('reports a listed action with its node and detail, as an action-event', async () => {
+      const { manager } = setup();
+
+      manager.track('select-external-files', 'UC-EXTERNAL-SOURCE', { sourceId: 'dropbox', filesCount: 2 });
+      await flush();
+
+      const payload = sendEventMock.mock.calls[0]?.[0] as { eventType: string; payload: { metadata: unknown } };
+      expect(payload.eventType).toBe(InternalEventType.ACTION_EVENT);
+      expect(payload.payload.metadata).toEqual({
+        event: 'select-external-files',
+        node: 'UC-EXTERNAL-SOURCE',
+        sourceId: 'dropbox',
+        filesCount: 2,
+      });
+    });
+
+    it('reports an action that carries no detail by its name and node', async () => {
+      const { manager } = setup();
+
+      manager.track('clear-all', 'UC-UPLOAD-LIST');
+      await flush();
+
+      const payload = sendEventMock.mock.calls[0]?.[0] as { payload: { metadata: unknown } };
+      expect(payload.payload.metadata).toEqual({ event: 'clear-all', node: 'UC-UPLOAD-LIST' });
+    });
+
+    it('accepts only listed actions, each with its own detail (checked by the compiler)', () => {
+      const { manager, setConfig } = setup();
+      setConfig('qualityInsights', false);
+
+      // @ts-expect-error an action that is not in `TelemetryActions`
+      manager.track('click', 'BUTTON');
+      // @ts-expect-error `select-source` needs its source id
+      manager.track('select-source', 'UC-SOURCE-BTN');
+      // @ts-expect-error a detail key the action does not carry
+      manager.track('select-source', 'UC-SOURCE-BTN', { sourceId: 'url', fileName: 'x.jpg' });
+      manager.track('select-source', 'UC-SOURCE-BTN', { sourceId: 'url' });
+
+      expect(sendEventMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('public event payloads', () => {
+    it('sends a public event observed off the bus by its name alone, without its payload', async () => {
+      const { emitOnBus } = setup();
+      const entry = { status: 'success', name: 'passport-scan.jpg', cdnUrl: 'https://ucarecdn.com/x/' };
+
+      emitOnBus(EventType.COMMON_UPLOAD_SUCCESS, {
+        status: 'success',
+        totalCount: 1,
+        allEntries: [entry],
+        successEntries: [entry],
+      } as never);
+      await flush();
+
+      expect(sendEventMock).toHaveBeenCalledTimes(1);
+      const payload = sendEventMock.mock.calls[0]?.[0] as { eventType: string; payload: Record<string, unknown> };
+      expect(payload.eventType).toBe(EventType.COMMON_UPLOAD_SUCCESS);
+      // Nothing of the event's own payload; an upload's end adds only the feature usage counted (none here).
+      expect(payload.payload).toEqual({ location: location.origin, metadata: { usage: {} } });
+      expect(JSON.stringify(payload)).not.toContain('passport-scan');
+    });
+
+    it('reads nothing of the payload of an event it sends', async () => {
+      // A collection builds its file entries on the first read of its counts, and an early read would hide the
+      // late-read warning from the integrator's own handler.
+      const { emitOnBus } = setup();
+      let reads = 0;
+      const payload = {
+        get totalCount() {
+          reads++;
+          return 1;
+        },
+      };
+
+      emitOnBus(EventType.COMMON_UPLOAD_SUCCESS, payload as never);
+      await flush();
+
+      expect(sendEventMock).toHaveBeenCalledTimes(1);
+      expect(reads).toBe(0);
+    });
+
+    it('drops file-url-changed, a per-file event the collection events already count', async () => {
+      const { emitOnBus } = setup();
+
+      emitOnBus(EventType.FILE_URL_CHANGED, { status: 'success', cdnUrl: 'https://ucarecdn.com/x/' } as never);
+      await flush();
+
+      expect(sendEventMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('failures', () => {
+    const verboseLines = (spy: { mock: { calls: unknown[][] } }) =>
+      spy.mock.calls.map((args) => args.filter((arg) => typeof arg === 'string').join(' '));
+
+    it('logs a failed send on the verbose tier only, and keeps sending later events', async () => {
+      const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { manager, setConfig } = setup();
+      setConfig('debug', true);
+      sendEventMock.mockRejectedValueOnce(new Error('blocked by the page'));
+
+      manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+      await flush();
+
+      expect(verboseLines(consoleLog).some((line) => line.includes('failed to send a telemetry event'))).toBe(true);
+      expect(consoleError).not.toHaveBeenCalled();
+
+      vi.setSystemTime(1_700_000_000_500);
+      manager.sendEvent({ eventType: EventType.MODAL_OPEN });
+      await flush();
+
+      expect(sendEventMock).toHaveBeenCalledTimes(2);
+      expect(sendEventMock.mock.calls[1]?.[0]).toMatchObject({ eventType: EventType.MODAL_OPEN });
+    });
+
+    it('prints nothing for a failed send while debug is off', async () => {
+      const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { manager } = setup();
+      sendEventMock.mockRejectedValueOnce(new Error('blocked by the page'));
+
+      manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+      await flush();
+
+      expect(consoleLog).not.toHaveBeenCalled();
+      expect(consoleError).not.toHaveBeenCalled();
+    });
+
+    it('logs a config change it cannot compare (a cyclic value) on the verbose tier, without sending it', async () => {
+      const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const { manager, setConfig } = setup();
+      setConfig('debug', true);
+      manager.sendEvent({ eventType: InternalEventType.INIT_SOLUTION });
+      await flush();
+      sendEventMock.mockClear();
+
+      // A plain-JS integrator's options object can point back at itself, whatever its type says; comparing it with the
+      // last shipped config throws.
+      const cyclic: MediaRecorderOptions = { mimeType: 'video/webm' };
+      Reflect.set(cyclic, 'self', cyclic);
+      setConfig('mediaRecorderOptions', cyclic);
+      await flush();
+
+      expect(sendEventMock).not.toHaveBeenCalled();
+      expect(verboseLines(consoleLog).some((line) => line.includes('failed to report a config change'))).toBe(true);
+    });
   });
 });

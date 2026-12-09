@@ -95,7 +95,7 @@ describe('telemetry: upload lifecycle', () => {
     await settled();
     await sendSentinel(config);
 
-    expect(types()).toEqual(['common-upload-start', 'file-url-changed', 'common-upload-success', 'change-config']);
+    expect(types()).toEqual(['common-upload-start', 'common-upload-success', 'change-config']);
 
     // TelemetryManager._excludedEvents — reporting any of these would be a regression.
     for (const excluded of [
@@ -107,6 +107,7 @@ describe('telemetry: upload lifecycle', () => {
       'file-upload-progress',
       'file-upload-success',
       'file-upload-failed',
+      'file-url-changed',
     ]) {
       expect(bodiesOf(excluded)).toHaveLength(0);
     }
@@ -126,6 +127,7 @@ describe('telemetry: upload lifecycle', () => {
     // `activity` is stripped from the payload but kept as a top-level field.
     expect(bodiesOf('activity-change')[0].activity).toBe('start-from');
     expect(bodiesOf('activity-change')[0].payload.activity).toBeUndefined();
-    expect(bodiesOf('modal-open')[0].payload.modal_id).toBe('start-from');
+    // Public events are reported by name only: their payloads carry end-user content.
+    expect(bodiesOf('modal-open')[0].payload.modal_id).toBeUndefined();
   });
 });

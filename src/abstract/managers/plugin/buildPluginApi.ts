@@ -6,6 +6,7 @@ import type { CustomConfig } from '../../customConfigOptions';
 import type { ControllerContainer } from '../../di/ControllerContainer';
 import type { Disposables } from '../../di/Disposables';
 import type { Logger } from '../../logger';
+import { bindPluginUsage, FeatureUsage } from '../../telemetry/feature-usage';
 import type { Uid } from '../../Uid';
 import type { PluginRegistry } from './PluginRegistry';
 import type {
@@ -111,7 +112,7 @@ export function buildPluginApi(
     traverse: (edge) => router.traverse(edge),
   };
 
-  return {
+  const pluginApi: PluginApi = {
     registry: registryApi,
     config: configApi,
     activity: activityApi,
@@ -119,4 +120,7 @@ export function buildPluginApi(
     router: routerApi,
     logger: log,
   };
+  // A built-in plugin reports its usage through its own api; see `countPluginUse`.
+  bindPluginUsage(pluginApi, (key, by) => container.get(FeatureUsage).count(pluginId, key, by));
+  return pluginApi;
 }

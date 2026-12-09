@@ -1,6 +1,7 @@
 import { EDITOR_IMAGE_UUID } from '@uploadcare/api-emulator';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import { settingOf } from '~/tests/utils/camera-settings';
 import { hasCtx } from '~/tests/utils/registry';
 import { getCtxName } from '~/tests/utils/test-renderer';
 import '~/types/jsx';
@@ -33,7 +34,7 @@ describe('telemetry: cloud image editor', () => {
     await userEvent.click(page.getByRole('tab', { name: /tuning/i }));
     const action = await waitForType('action-event');
 
-    expect(action.payload.metadata).toMatchObject({ tab_id: 'tuning', event: 'click' });
+    expect(action.payload.metadata).toMatchObject({ tab_id: 'tuning', event: 'editor-tab-switch' });
   });
 
   it('reports an action-event when a tuning operation is picked', async () => {
@@ -90,7 +91,78 @@ describe('telemetry: cloud image editor', () => {
     await userEvent.click(page.getByRole('button', { name: new RegExp(`^${action}$`, 'i') }));
     const sent = await waitForType('action-event');
 
-    expect(sent.payload.metadata).toMatchObject({ action, event: 'click', node: 'UC-BTN-UI', tab_id: 'crop' });
+    expect(sent.payload.metadata).toMatchObject({
+      action,
+      event: `editor-${action}`,
+      node: 'UC-BTN-UI',
+      tab_id: 'crop',
+    });
+  });
+
+  /** Waits for the action events this test is after, so a list asserted next is complete. */
+  const waitForActions = (count: number) =>
+    vi.waitFor(
+      () => {
+        if (actionEvents().length < count) throw new Error(`Only ${actionEvents().join(', ')}`);
+      },
+      { timeout: 20_000, interval: 50 },
+    );
+
+  it('names a tuning edit by what it does: tab, operation, slider apply', async () => {
+    await waitForType('init-solution');
+    clearSent();
+
+    await userEvent.click(page.getByRole('tab', { name: /tuning/i }));
+    await waitForActions(1);
+    await userEvent.click(page.getByRole('option', { name: /Brightness/i }));
+    await waitForActions(2);
+    await userEvent.click(page.getByText(/^Apply$/));
+    await waitForActions(3);
+
+    expect(actionEvents()).toEqual(['editor-tab-switch', 'editor-operation-select', 'editor-apply-slider']);
+  });
+
+  it('names a filter pick', async () => {
+    await waitForType('init-solution');
+    clearSent();
+
+    await userEvent.click(page.getByRole('tab', { name: /filters/i }));
+    await waitForActions(1);
+    await userEvent.click(page.getByRole('option', { name: /^Apply adaris filter$/i }));
+    await waitForActions(2);
+
+    expect(actionEvents()).toEqual(['editor-tab-switch', 'editor-filter-select']);
+  });
+
+  it('reports the slider cancelled', async () => {
+    await userEvent.click(page.getByRole('tab', { name: /tuning/i }));
+    await userEvent.click(page.getByRole('option', { name: /Brightness/i }));
+    await waitForActions(2);
+    clearSent();
+
+    await userEvent.click(page.getByText(/^Cancel$/));
+    await waitForActions(1);
+
+    expect(bodiesWithAction('editor-cancel-slider')[0]?.payload.metadata).toMatchObject({
+      action: 'cancel-slider',
+      tab_id: 'tuning',
+    });
+  });
+
+  it('reports a rotation with the angle before and after', async () => {
+    await waitForType('init-solution');
+    clearSent();
+
+    // Rotate is the first crop button.
+    await userEvent.click(page.getByTestId('uc-editor-crop-button-control').nth(0));
+    await waitForActions(1);
+
+    expect(bodiesWithAction('editor-transform')[0]?.payload.metadata).toMatchObject({
+      operation: 'rotate',
+      prev: 0,
+      next: 90,
+      tab_id: 'crop',
+    });
   });
 });
 
@@ -123,7 +195,7 @@ describe('telemetry: cloud image editor moved to a ctx that does not exist yet',
     parent.append(config);
 
     const action = await waitForType('action-event');
-    expect(action.payload.metadata).toMatchObject({ tab_id: 'crop', event: 'click' });
+    expect(action.payload.metadata).toMatchObject({ tab_id: 'crop', event: 'editor-tab-switch' });
   });
 });
 
@@ -140,8 +212,8 @@ describe('telemetry: sources', () => {
     const action = await waitForType('action-event');
 
     expect(action.payload.metadata).toMatchObject({ event: 'select-source', source_id: 'dropbox' });
-    // Also at the payload root, where telemetry consumers read it before it moved into `metadata`.
-    expect(action.payload.source_id).toBe('dropbox');
+    // No longer copied to the payload root: dashboards read only `metadata`.
+    expect(action.payload.source_id).toBeUndefined();
   });
 
   it('reports the files picked in an external source, without what they are', async () => {
@@ -207,6 +279,24 @@ describe('telemetry: sources', () => {
     ]);
     expect(bodiesWithAction('camera-tab-switch')[0].payload.metadata).toMatchObject({
       tab_id: 'video',
+      node: 'UC-CAMERA-SOURCE',
+    });
+  });
+
+  it('reports a camera setting picked from the settings menu', async () => {
+    const { root } = await renderSolution('regular', { qualityInsights: true, cameraResolution: 'auto, 720p' });
+    await clickSource(root, 'Camera');
+    const camera = within(root).getByTestId('uc-camera-source');
+    await expect.element(camera.getByTestId('uc-camera-controls--shot'), { timeout: 20_000 }).toBeVisible();
+    clearSent();
+
+    await camera.getByRole('button', { name: 'Camera settings', exact: true }).click();
+    await settingOf(camera, 'Resolution').pick('720P');
+
+    await vi.waitFor(() => expect(actionEvents()).toContain('camera-setting-change'), WAIT);
+    expect(bodiesWithAction('camera-setting-change')[0].payload.metadata).toMatchObject({
+      setting: 'resolution',
+      value: '720p',
       node: 'UC-CAMERA-SOURCE',
     });
   });

@@ -828,7 +828,7 @@ describe('UploadController', () => {
       expect(entry?.get('isUploading')).toBe(false);
       expect(entry?.get('uploadError')?.message).toBe('Something went wrong');
       expect(error).toHaveBeenCalledWith('[uc][upload]', 'Unknown upload error', expect.any(Error));
-      expect(onUploadError).toHaveBeenCalledWith(expect.any(Error), expect.stringContaining('file upload'));
+      expect(onUploadError).toHaveBeenCalledWith(expect.any(Error), expect.stringContaining('file upload'), 'upload');
     });
 
     it('handles a CancelError without setting uploadError or reporting telemetry', async () => {
