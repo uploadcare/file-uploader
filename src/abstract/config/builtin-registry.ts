@@ -77,7 +77,6 @@ export const BUILTIN_REGISTRY = {
   imgOnly: { default: false, coerce: asBoolean },
   accept: { default: '', coerce: asString },
   externalSourcesPreferredTypes: { default: '', coerce: asString },
-  externalSourcesEmbedCss: { default: '', coerce: asString },
   store: { default: 'auto', coerce: asStore },
   cameraMirror: { default: false, coerce: asBoolean },
   cameraCapture: { default: '', coerce: asCameraCapture },

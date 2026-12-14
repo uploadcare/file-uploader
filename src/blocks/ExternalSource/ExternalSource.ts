@@ -94,26 +94,17 @@ export class ExternalSource extends ChildBlock {
     });
   }
 
-  // Two side-effecting config reactions, expressed as `@effect` methods: each
+  // A side-effecting config reaction, expressed as an `@effect` method: it
   // re-runs when the config key it reads via `getTracked` changes (auto-tracked,
-  // auto-disposed on release), posting `localeName` / `externalSourcesEmbedCss`
-  // into the iframe. `_handleIframeLoad` also calls them directly to push the
-  // current values to a freshly-mounted iframe.
+  // auto-disposed on release), posting `localeName` into the iframe.
+  // `_handleIframeLoad` also calls it directly to push the current value to a
+  // freshly-mounted iframe.
   /** @internal */
   @effect()
   protected _syncLocale(): void {
     this._messageBridge?.send({
       type: 'set-locale-definition',
       localeDefinition: this._config.getTracked('localeName'),
-    });
-  }
-
-  /** @internal */
-  @effect()
-  protected _syncEmbedCss(): void {
-    this._messageBridge?.send({
-      type: 'set-embed-css',
-      css: this._config.getTracked('externalSourcesEmbedCss'),
     });
   }
 
@@ -149,7 +140,6 @@ export class ExternalSource extends ChildBlock {
   }
 
   private _handleIframeLoad(): void {
-    this._syncEmbedCss();
     this._applyTheme();
     this._syncLocale();
   }
