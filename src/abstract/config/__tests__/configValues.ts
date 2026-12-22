@@ -31,7 +31,6 @@ export const CONFIG_VALUES: { [K in keyof ConfigType]: ConfigType[K][] } = {
   imgOnly: [true, false],
   accept: ['', 'image/*', '.jpg,.png'],
   externalSourcesPreferredTypes: ['', 'image/*'],
-  externalSourcesEmbedCss: ['', 'body { background: #fff }'],
   store: [true, false, 'auto'],
   cameraMirror: [true, false],
   cameraCapture: ['', 'user', 'environment'],

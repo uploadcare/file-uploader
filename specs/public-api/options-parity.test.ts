@@ -80,7 +80,6 @@ describe('documented config options', () => {
       'cameraResolution',
       'cameraVideoFormats',
       'cdnCnamePrefixed',
-      'externalSourcesEmbedCss',
       'mediaRecorderOptions',
       'modalBackdropStrokes',
       // Documented on the fern-docs side (file-uploader/options.mdx, "modalPresentation") for 1.36; remove this entry
