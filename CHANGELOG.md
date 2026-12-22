@@ -1,3 +1,14 @@
+# [1.38.0](https://github.com/uploadcare/file-uploader/compare/v1.37.1...v1.38.0) (2026-12-22)
+
+
+### Bug Fixes
+
+* **thumb:** request a larger thumbnail when its box grows ([#1128](https://github.com/uploadcare/file-uploader/issues/1128)) ([eea96a3](https://github.com/uploadcare/file-uploader/commit/eea96a3765da2c18df1d82d06df1ffde3a63f4d2)), closes [#1127](https://github.com/uploadcare/file-uploader/issues/1127)
+
+
+### Features
+
+* **external-sources:** remove the externalSourcesEmbedCss option ([#1134](https://github.com/uploadcare/file-uploader/issues/1134)) ([a530c76](https://github.com/uploadcare/file-uploader/commit/a530c765829edab709f4b35e9334d8c3e1e7fbe3))
 ## [1.37.1](https://github.com/uploadcare/file-uploader/compare/v1.37.0...v1.37.1) (2026-12-08)
 
 
