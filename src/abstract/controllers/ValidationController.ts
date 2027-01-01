@@ -362,6 +362,8 @@ export class ValidationController {
       // After the task is in the queue: the first start is immediate.
       this._runQueueThrottled();
       await queued;
+      // The ctx may be gone by now, and its entries with it.
+      if (lifetime.signal.aborted) return;
 
       if (abortController.signal.aborted) {
         entry.setMany({

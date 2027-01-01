@@ -513,6 +513,29 @@ describe('ValidationController', () => {
     expect(setCollectionErrors).toHaveBeenCalled();
   });
 
+  it('does not write to an entry once destroyed mid-validation', async () => {
+    const { container, controller, config, collection } = setup();
+    let finish = () => {};
+    config.set('fileValidators', [
+      () =>
+        new Promise<undefined>((resolve) => {
+          finish = () => resolve(undefined);
+        }),
+    ]);
+    await flush(20);
+    const entry = collection.read(collection.add({ fileName: 'a.txt', mimeType: 'text/plain' }));
+    if (!entry) throw new Error('no entry');
+    controller.runFileValidators('change', [entry.uid]);
+    await flush(20);
+    const setMany = vi.spyOn(entry, 'setMany');
+
+    container.dispose();
+    finish();
+    await flush(20);
+
+    expect(setMany).not.toHaveBeenCalled();
+  });
+
   it('returns early when no validators match the runOn phase', async () => {
     const { controller, collection } = setup();
     await flush(20);
